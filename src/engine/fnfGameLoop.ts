@@ -1,0 +1,3268 @@
+import { drawAnimateAtlasFrame, type AnimateAtlasAsset } from './animateAtlas';
+import {
+  loadCharacter,
+  loadGameplayIcon,
+  loadImage,
+  loadSparrowAtlas,
+  loadStage,
+  resolveFnfUrl,
+  resolveGithubModUrl,
+  type LoadedCharacter,
+  type LoadedStage,
+  type SparrowAtlasAsset,
+} from './assetLoader';
+import { RhythmAudioEngine } from './audioEngine';
+import { resetChartNoteStates } from './chartParser';
+import {
+  clampHealth,
+  computeAccuracy,
+  computeRank,
+  evaluateConductor,
+  judgeNoteTiming,
+  SAFE_ZONE_OFFSET_MS,
+} from './conductor';
+import {
+  buildKeyCodeMap,
+  computeCameraFocusTarget,
+  computeParallaxScreenCoord,
+  expandNotesToKeyCount,
+  getContainedRect,
+  getKeyLaneSpecs,
+  getStrumlineMetrics,
+  mapCanvasXToLane,
+  MULTI_KEY_DIRECTIONS,
+  pickStagePropFrames,
+  resolveTargetKeyCount,
+  selectDancerPropAnimName,
+  shouldFlipCharacter,
+} from './inputUtils';
+import { getFramesByPrefix } from './sparrowParser';
+import { drawSparrowFrame } from './sparrowRenderer';
+import type {
+  ChartNote,
+  EngineSettings,
+  GameState,
+  JudgementRating,
+  KeyCount,
+  NoteDirection,
+  ParsedChart,
+  PlayStats,
+  SongCatalogEntry,
+} from './types';
+
+export const VIRTUAL_WIDTH = 1280;
+export const VIRTUAL_HEIGHT = 720;
+
+const NOTE_PREFIXES: Record<NoteDirection, string> = {
+  0: 'purple instance 1',
+  1: 'blue instance 1',
+  2: 'green instance 1',
+  3: 'red instance 1',
+};
+
+const HOLD_PIECE_PREFIXES: Record<NoteDirection, string> = {
+  0: 'purple hold piece instance 1',
+  1: 'blue hold piece instance 1',
+  2: 'green hold piece instance 1',
+  3: 'red hold piece instance 1',
+};
+
+const HOLD_END_PREFIXES: Record<NoteDirection, string> = {
+  0: 'pruple end hold instance 1',
+  1: 'blue hold end instance 1',
+  2: 'green hold end instance 1',
+  3: 'red hold end instance 1',
+};
+
+const STRUM_STATIC_PREFIXES: Record<NoteDirection, string> = {
+  0: 'arrow static instance 1',
+  1: 'arrow static instance 2',
+  2: 'arrow static instance 4',
+  3: 'arrow static instance 3',
+};
+
+const STRUM_PRESS_PREFIXES: Record<NoteDirection, string> = {
+  0: 'left press instance 1',
+  1: 'down press instance 1',
+  2: 'up press instance 1',
+  3: 'right press instance 1',
+};
+
+const STRUM_CONFIRM_PREFIXES: Record<NoteDirection, string> = {
+  0: 'left confirm instance 1',
+  1: 'down confirm instance 1',
+  2: 'up confirm instance 1',
+  3: 'right confirm instance 1',
+};
+
+const SPLASH_PREFIXES: Record<NoteDirection, string> = {
+  0: 'note impact 1 purple',
+  1: 'note impact 1  blue',
+  2: 'note impact 1 green',
+  3: 'note impact 1 red',
+};
+
+const HOLD_COVER_NAMES: Record<NoteDirection, { atlas: string; prefix: string }> = {
+  0: { atlas: 'holdCoverPurple', prefix: 'holdCoverPurple' },
+  1: { atlas: 'holdCoverBlue', prefix: 'holdCoverBlue' },
+  2: { atlas: 'holdCoverGreen', prefix: 'holdCoverGreen' },
+  3: { atlas: 'holdCoverRed', prefix: 'holdCoverRed' },
+};
+
+const SING_ANIMS: Record<NoteDirection, string> = {
+  0: 'singLEFT',
+  1: 'singDOWN',
+  2: 'singUP',
+  3: 'singRIGHT',
+};
+
+const MISS_ANIMS: Record<NoteDirection, string> = {
+  0: 'singLEFTmiss',
+  1: 'singDOWNmiss',
+  2: 'singUPmiss',
+  3: 'singRIGHTmiss',
+};
+
+const MAX_KEYS = 9;
+
+interface CharacterRuntime {
+  loaded: LoadedCharacter | null;
+  animName: string;
+  animElapsedMs: number;
+  holdTimerMs: number;
+  danceToggle: boolean;
+  specialAnimUntilMs: number;
+}
+
+interface SplashSlot {
+  active: boolean;
+  dir: NoteDirection;
+  elapsedMs: number;
+  x: number;
+  y: number;
+}
+
+interface PopupSlot {
+  active: boolean;
+  rating: JudgementRating;
+  combo: number;
+  x: number;
+  y: number;
+  vy: number;
+  vx: number;
+  elapsedMs: number;
+}
+
+interface RunningTankman {
+  x: number;
+  y: number;
+  vx: number;
+  flipX: boolean;
+  elapsedMs: number;
+  shot: boolean;
+}
+
+interface FlyingSpraycan {
+  active: boolean;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  rot: number;
+  state: 'flying' | 'shot' | 'exploded';
+  elapsedMs: number;
+}
+
+interface SharedGameplayAssets {
+  notesAtlas: SparrowAtlasAsset | null;
+  splashesAtlas: SparrowAtlasAsset | null;
+  holdCovers: Record<NoteDirection, SparrowAtlasAsset | null>;
+  healthBarImg: HTMLImageElement | null;
+  botplayImg: HTMLImageElement | null;
+  bfIconImg: HTMLImageElement | HTMLCanvasElement | null;
+  oppIconImg: HTMLImageElement | HTMLCanvasElement | null;
+  countdownImgs: Record<'ready' | 'set' | 'go', HTMLImageElement | null>;
+  judgementImgs: Record<'sick' | 'good' | 'bad' | 'shit', HTMLImageElement | null>;
+  comboImg: HTMLImageElement | null;
+  numImgs: Array<HTMLImageElement | null>;
+}
+
+const PHILLY_LIGHT_COLORS = ['#31a2fd', '#31fd8c', '#fb33f5', '#fd4531', '#fba633'];
+const BIH_DODGE_STEPS = new Set([160, 232, 912, 936, 1029, 1100, 1431, 1543, 1577]);
+const BIH_BLASTER_STEPS = new Set([405, 415, 430, 455, 481, 674, 684, 700, 710, 725, 735]);
+
+export class FnfGameLoop {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private audio: RhythmAudioEngine;
+  private onStatsUpdate: (stats: PlayStats) => void;
+  private onStateChange: (state: GameState, stats: PlayStats) => void;
+  private onBeatPulse?: (beat: number) => void;
+
+  private rafId: number | null = null;
+  private lastPerfTime = 0;
+  private gameState: GameState = 'title';
+  private settings: EngineSettings;
+  private catalogEntry: SongCatalogEntry | null = null;
+  private chart: ParsedChart | null = null;
+  private notes: ChartNote[] = [];
+
+  private stage: LoadedStage | null = null;
+  private bfChar: CharacterRuntime = { loaded: null, animName: 'idle', animElapsedMs: 0, holdTimerMs: 0, danceToggle: false, specialAnimUntilMs: 0 };
+  private oppChar: CharacterRuntime = { loaded: null, animName: 'idle', animElapsedMs: 0, holdTimerMs: 0, danceToggle: false, specialAnimUntilMs: 0 };
+  private gfChar: CharacterRuntime = { loaded: null, animName: 'danceRight', animElapsedMs: 0, holdTimerMs: 0, danceToggle: false, specialAnimUntilMs: 0 };
+
+  // Extra stage characters (SPAGHETTI LE SSERAFIM cast)
+  private yunjinChar: CharacterRuntime = { loaded: null, animName: 'idle', animElapsedMs: 0, holdTimerMs: 0, danceToggle: false, specialAnimUntilMs: 0 };
+  private chaewonChar: CharacterRuntime = { loaded: null, animName: 'idle', animElapsedMs: 0, holdTimerMs: 0, danceToggle: false, specialAnimUntilMs: 0 };
+  private eunchaeChar: CharacterRuntime = { loaded: null, animName: 'idle', animElapsedMs: 0, holdTimerMs: 0, danceToggle: false, specialAnimUntilMs: 0 };
+  private sserafimVisible: boolean[] = [true, false, false, false, false, true];
+  private sserafimSinging: boolean[] = [false, false, false, false, false, false];
+  private sserafimDarkAmt = 0;
+  private sserafimCoverVisible = false;
+  private sserafimFlashAlpha = 0;
+  private sserafimLightsAlpha = 0;
+  private sserafimPulseActive = false;
+
+  // Babs Sneed HARDPORT dynamics
+  private tiaraVisible = false;
+  private spoonVisible = false;
+  private tiaraAnim = 'idle';
+  private tiaraAnimElapsedMs = 0;
+  private spoonAnim = 'idle';
+  private spoonAnimElapsedMs = 0;
+
+  // Indie Cross Nightmare Run & Burning In Hell mechanics
+  private nmHallwayLoopIdx = 0;
+  private nmDarkMode = false;
+  private nmStairsMode = false;
+  private nmScrollOffset = 0;
+  private sansBattleUI = false;
+  private sansDodgeWindow: { active: boolean; step: number; elapsedMs: number; deadlineMs: number; dodged: boolean } | null = null;
+  private sansDodgeAnimMs = 0;
+  private sansBlasters: Array<{ elapsedMs: number; y: number; side: number }> = [];
+
+  private assets: SharedGameplayAssets = {
+    notesAtlas: null,
+    splashesAtlas: null,
+    holdCovers: { 0: null, 1: null, 2: null, 3: null },
+    healthBarImg: null,
+    botplayImg: null,
+    bfIconImg: null,
+    oppIconImg: null,
+    countdownImgs: { ready: null, set: null, go: null },
+    judgementImgs: { sick: null, good: null, bad: null, shit: null },
+    comboImg: null,
+    numImgs: new Array(10).fill(null),
+  };
+
+  private countdownActive = false;
+  private countdownElapsedMs = 0;
+  private countdownStage = -1;
+  private songStarted = false;
+  private songTimeMs = 0;
+  private songDurationMs = 60000;
+  private lastBeat = -999;
+  private lastStep = -999;
+  private processedEventIdx = 0;
+
+  private camX = 660;
+  private camY = 520;
+  private camTargetX = 660;
+  private camTargetY = 520;
+  private camZoom = 0.9;
+  private camBaseZoom = 0.9;
+  private stageDefaultZoom = 0.9;
+  private camBopIntensity = 1.0;
+  private camBopRate = 4;
+  private hudZoom = 1.0;
+  private iconScale = 1.0;
+  private visualHealth = 1.0;
+  private activeKeyCount: KeyCount = 4;
+
+  // Stage-specific dynamics
+  private phillyLightIdx = 0;
+  private phillyLightAlpha = 1;
+  private trainMoving = false;
+  private trainX = 2000;
+  private trainCooldownBeats = 0;
+  private fastCarActive = false;
+  private fastCarX = -1200;
+  private lightningFlashAlpha = 0;
+  private lightningAnimRemainingMs = 0;
+  private screenShakeTrauma = 0;
+  private inkOverlayAlpha = 0;
+  private runningTankmen: RunningTankman[] = [];
+  private spraycan: FlyingSpraycan = { active: false, x: 0, y: 0, vx: 0, vy: 0, rot: 0, state: 'flying', elapsedMs: 0 };
+  private gfDemonFlashMs = 0;
+
+  // Input state (supports up to 9K multi-key + independent keyboard & touch hold tracking)
+  private keyboardHeldDirs: boolean[] = new Array(MAX_KEYS).fill(false);
+  private touchHeldDirs: boolean[] = new Array(MAX_KEYS).fill(false);
+  private heldDirs: boolean[] = new Array(MAX_KEYS).fill(false);
+  private oppConfirmTimers: number[] = new Array(MAX_KEYS).fill(0);
+  private playerConfirmTimers: number[] = new Array(MAX_KEYS).fill(0);
+  private canvasPointers = new Map<number, number>();
+
+  // Pooled FX buffers (zero GC in loop)
+  private splashPool: SplashSlot[] = Array.from({ length: 16 }, () => ({
+    active: false,
+    dir: 0,
+    elapsedMs: 0,
+    x: 0,
+    y: 0,
+  }));
+  private splashCursor = 0;
+
+  private popupPool: PopupSlot[] = Array.from({ length: 12 }, () => ({
+    active: false,
+    rating: 'sick',
+    combo: 0,
+    x: 0,
+    y: 0,
+    vy: 0,
+    vx: 0,
+    elapsedMs: 0,
+  }));
+  private popupCursor = 0;
+
+  private stats: PlayStats = {
+    score: 0,
+    misses: 0,
+    combo: 0,
+    maxCombo: 0,
+    health: 1.0,
+    sick: 0,
+    good: 0,
+    bad: 0,
+    shit: 0,
+    accuracy: 100,
+    rank: 'S+',
+    victory: false,
+    songTimeMs: 0,
+    durationMs: 60000,
+  };
+
+  private hudEmitAccMs = 0;
+  private renderCooldownMs = 0;
+  private disposed = false;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    audio: RhythmAudioEngine,
+    settings: EngineSettings,
+    onStatsUpdate: (stats: PlayStats) => void,
+    onStateChange: (state: GameState, stats: PlayStats) => void,
+    onBeatPulse?: (beat: number) => void
+  ) {
+    this.canvas = canvas;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Canvas2D context unavailable');
+    this.ctx = context;
+    this.audio = audio;
+    this.settings = settings;
+    this.onStatsUpdate = onStatsUpdate;
+    this.onStateChange = onStateChange;
+    this.onBeatPulse = onBeatPulse;
+
+    this.attachInputListeners();
+  }
+
+  updateSettings(next: EngineSettings): void {
+    const prevKeyCount = this.settings.keyCount;
+    const prevOppMode = this.settings.playAsOpponent;
+    this.settings = next;
+    this.audio.setVolume(next.volume, next.muted);
+    this.audio.setPlaybackRate(next.playbackRate || 1);
+    if (this.chart && (prevKeyCount !== next.keyCount || prevOppMode !== next.playAsOpponent)) {
+      this.rebuildNotesForActiveMode();
+    }
+  }
+
+  getActiveKeyCount(): KeyCount {
+    return this.activeKeyCount;
+  }
+
+  private rebuildNotesForActiveMode(): void {
+    if (!this.chart) return;
+    const targetKeys = resolveTargetKeyCount(this.chart.keyCount, this.settings.keyCount);
+    this.activeKeyCount = targetKeys;
+    const baseNotes = resetChartNoteStates(this.chart.notes).map((n) => {
+      const flippedSide = this.settings.playAsOpponent ? !n.isPlayer : n.isPlayer;
+      return {
+        ...n,
+        isPlayer: flippedSide,
+      };
+    });
+    this.notes = expandNotesToKeyCount(baseNotes, targetKeys).filter(
+      (n) => this.songDurationMs <= 5000 || n.timeMs <= this.songDurationMs + 300
+    );
+    const effectiveTimeMs = this.songTimeMs - this.settings.audioOffsetMs;
+    for (const n of this.notes) {
+      if (n.timeMs < effectiveTimeMs - SAFE_ZONE_OFFSET_MS) {
+        n.hit = true;
+        n.sustainCompleted = true;
+      }
+    }
+  }
+
+  async preloadSharedAssets(): Promise<void> {
+    const [
+      notesAtlas,
+      splashesAtlas,
+      hcPurple,
+      hcBlue,
+      hcGreen,
+      hcRed,
+      healthBarImg,
+      botplayImg,
+      bfIconImg,
+      readyImg,
+      setImg,
+      goImg,
+      sickImg,
+      goodImg,
+      badImg,
+      shitImg,
+      comboImg,
+      ...numImgs
+    ] = await Promise.all([
+      loadSparrowAtlas('preload/images/NOTE_assets'),
+      loadSparrowAtlas('shared/images/noteSplashes'),
+      loadSparrowAtlas('shared/images/holdCoverPurple'),
+      loadSparrowAtlas('shared/images/holdCoverBlue'),
+      loadSparrowAtlas('shared/images/holdCoverGreen'),
+      loadSparrowAtlas('shared/images/holdCoverRed'),
+      loadImage('shared/images/healthBar.png'),
+      loadImage('/fnf/botplay.png'),
+      loadImage('preload/images/icons/icon-bf.png'),
+      loadImage('shared/images/ui/countdown/funkin/ready.png'),
+      loadImage('shared/images/ui/countdown/funkin/set.png'),
+      loadImage('shared/images/ui/countdown/funkin/go.png'),
+      loadImage('preload/images/ui/popup/funkin/sick.png'),
+      loadImage('preload/images/ui/popup/funkin/good.png'),
+      loadImage('preload/images/ui/popup/funkin/bad.png'),
+      loadImage('preload/images/ui/popup/funkin/shit.png'),
+      loadImage('preload/images/ui/popup/funkin/combo.png'),
+      ...Array.from({ length: 10 }, (_, i) => loadImage(`preload/images/ui/popup/funkin/num${i}.png`)),
+    ]);
+
+    this.assets.notesAtlas = notesAtlas;
+    this.assets.splashesAtlas = splashesAtlas;
+    this.assets.holdCovers = { 0: hcPurple, 1: hcBlue, 2: hcGreen, 3: hcRed };
+    this.assets.healthBarImg = healthBarImg;
+    this.assets.botplayImg = botplayImg;
+    this.assets.bfIconImg = bfIconImg;
+    this.assets.countdownImgs = { ready: readyImg, set: setImg, go: goImg };
+    this.assets.judgementImgs = { sick: sickImg, good: goodImg, bad: badImg, shit: shitImg };
+    this.assets.comboImg = comboImg;
+    this.assets.numImgs = numImgs;
+
+    // Preload audio SFX (countdown, miss notes, Week 2 thunder, gameover)
+    await Promise.all([
+      this.audio.preloadSfx('introTHREE', resolveFnfUrl('shared/sounds/gameplay/countdown/funkin/introTHREE.mp3')),
+      this.audio.preloadSfx('introTWO', resolveFnfUrl('shared/sounds/gameplay/countdown/funkin/introTWO.mp3')),
+      this.audio.preloadSfx('introONE', resolveFnfUrl('shared/sounds/gameplay/countdown/funkin/introONE.mp3')),
+      this.audio.preloadSfx('introGO', resolveFnfUrl('shared/sounds/gameplay/countdown/funkin/introGO.mp3')),
+      this.audio.preloadSfx('miss1', resolveFnfUrl('shared/sounds/missnote1.mp3')),
+      this.audio.preloadSfx('miss2', resolveFnfUrl('shared/sounds/missnote2.mp3')),
+      this.audio.preloadSfx('miss3', resolveFnfUrl('shared/sounds/missnote3.mp3')),
+      this.audio.preloadSfx('thunder1', resolveFnfUrl('week2/sounds/thunder_1.mp3')),
+      this.audio.preloadSfx('thunder2', resolveFnfUrl('week2/sounds/thunder_2.mp3')),
+      this.audio.preloadSfx('gameover', resolveFnfUrl('shared/sounds/gameplay/gameover/fnf_loss_sfx.mp3')),
+    ]);
+  }
+
+  private buildVocalCandidates(vocalsId: string, suffix: string, explicitUrl?: string): string[] {
+    if (explicitUrl) return [explicitUrl];
+    const songId = this.chart?.songId || '';
+    const stripped = vocalsId.replace(/-dark$/, '');
+    const urls = [
+      resolveFnfUrl(`songs/${songId}/Voices-${vocalsId}${suffix}.mp3`),
+      resolveFnfUrl(`songs/${songId}/Voices-${stripped}${suffix}.mp3`),
+    ];
+    if (suffix) {
+      urls.push(
+        resolveFnfUrl(`songs/${songId}/Voices-${vocalsId}.mp3`),
+        resolveFnfUrl(`songs/${songId}/Voices-${stripped}.mp3`)
+      );
+    }
+    return Array.from(new Set(urls));
+  }
+
+  async loadAndStartSong(
+    chart: ParsedChart,
+    catalogEntry: SongCatalogEntry | null,
+    skipCountdown = false
+  ): Promise<void> {
+    this.audio.stopMenuMusic();
+    this.audio.stopSong();
+    this.chart = chart;
+    this.catalogEntry = catalogEntry;
+    this.notes = resetChartNoteStates(chart.notes);
+
+    const suffix =
+      chart.instVariation !== undefined
+        ? chart.instVariation
+          ? `-${chart.instVariation}`
+          : ''
+        : chart.variation && chart.variation !== 'default'
+          ? `-${chart.variation}`
+          : '';
+    const instUrls = chart.instUrl
+      ? [chart.instUrl]
+      : Array.from(
+          new Set([
+            resolveFnfUrl(`songs/${chart.songId}/Inst${suffix}.mp3`),
+            resolveFnfUrl(`songs/${chart.songId}/Inst.mp3`),
+          ])
+        );
+    const bfVocalUrls =
+      chart.songId === 'blazin'
+        ? []
+        : this.buildVocalCandidates(chart.playerVocalsId, suffix, chart.playerVocalsUrl);
+    const oppVocalUrls =
+      chart.songId === 'spaghetti' || chart.songId === 'blazin'
+        ? []
+        : !chart.opponentVocalsUrl && chart.opponentVocalsId === chart.playerVocalsId
+          ? []
+          : chart.instUrl && !chart.opponentVocalsUrl
+            ? []
+            : this.buildVocalCandidates(chart.opponentVocalsId, suffix, chart.opponentVocalsUrl);
+
+    if (chart.stageId === 'sansHall') {
+      Promise.all([
+        this.audio.preloadSfx('sansNotice', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/notice.ogg')),
+        this.audio.preloadSfx('sansAttack', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/sansattack.ogg')),
+        this.audio.preloadSfx('sansDodge', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/dodge.ogg')),
+        this.audio.preloadSfx('readyGas', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/readygas.ogg')),
+        this.audio.preloadSfx('shootGas', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/shootgas.ogg')),
+      ]).catch(() => {});
+    }
+
+    const [_, stage, bfLoaded, oppLoaded, gfLoaded, playerIconImg, oppIconImg, instBuf, bfBuf, oppBuf] =
+      await Promise.all([
+        this.assets.notesAtlas ? Promise.resolve() : this.preloadSharedAssets(),
+        loadStage(chart.stageId),
+        loadCharacter(chart.playerId),
+        loadCharacter(chart.opponentId),
+        loadCharacter(chart.girlfriendId),
+        loadGameplayIcon(chart.playerId, undefined, 'bf'),
+        loadGameplayIcon(chart.opponentId, catalogEntry?.iconConfig, catalogEntry?.iconId),
+        this.audio.decodeFirstAvailableUrl(instUrls),
+        bfVocalUrls.length > 0 ? this.audio.decodeFirstAvailableUrl(bfVocalUrls) : Promise.resolve(null),
+        oppVocalUrls.length > 0 ? this.audio.decodeFirstAvailableUrl(oppVocalUrls) : Promise.resolve(null),
+      ]);
+
+    if (this.disposed) return;
+
+    // Downscale massive (>2048px) stage textures cleanly once for smooth software Canvas2D
+    for (const [k, img] of stage.images.entries()) {
+      if (img.width > 2048) {
+        const sc = 2048 / img.width;
+        const c = document.createElement('canvas');
+        c.width = Math.round(img.width * sc);
+        c.height = Math.round(img.height * sc);
+        const cctx = c.getContext('2d');
+        if (cctx) {
+          cctx.drawImage(img, 0, 0, c.width, c.height);
+          (stage as unknown as { scaled?: Map<string, { canvas: HTMLCanvasElement; origW: number; origH: number }> }).scaled ??= new Map();
+          (stage as unknown as { scaled: Map<string, { canvas: HTMLCanvasElement; origW: number; origH: number }> }).scaled.set(k, {
+            canvas: c,
+            origW: img.width,
+            origH: img.height,
+          });
+        }
+      }
+    }
+
+    this.stage = stage;
+    this.assets.bfIconImg = playerIconImg || this.assets.bfIconImg;
+    this.assets.oppIconImg = oppIconImg || this.assets.bfIconImg;
+    this.bfChar = {
+      loaded: bfLoaded,
+      animName: bfLoaded?.config.animations.some((a) => a.name === 'danceRight') ? 'danceRight' : 'idle',
+      animElapsedMs: 0,
+      holdTimerMs: 0,
+      danceToggle: false,
+      specialAnimUntilMs: 0,
+    };
+    this.oppChar = {
+      loaded: oppLoaded,
+      animName: oppLoaded?.config.animations.some((a) => a.name === 'danceRight') ? 'danceRight' : 'idle',
+      animElapsedMs: 0,
+      holdTimerMs: 0,
+      danceToggle: false,
+      specialAnimUntilMs: 0,
+    };
+    this.gfChar = {
+      loaded: gfLoaded,
+      animName: gfLoaded?.config.animations.some((a) => a.name === 'danceRight') ? 'danceRight' : 'idle',
+      animElapsedMs: 0,
+      holdTimerMs: 0,
+      danceToggle: false,
+      specialAnimUntilMs: 0,
+    };
+    const yunjinLoaded = stage.extraChars?.get('yunjin') || null;
+    this.yunjinChar = {
+      loaded: yunjinLoaded,
+      animName: yunjinLoaded?.config.animations.some((a) => a.name === 'doorclosed') ? 'doorclosed' : 'idle',
+      animElapsedMs: 0,
+      holdTimerMs: 0,
+      danceToggle: false,
+      specialAnimUntilMs: yunjinLoaded?.config.animations.some((a) => a.name === 'doorclosed') ? 1100 : 0,
+    };
+    this.chaewonChar = {
+      loaded: stage.extraChars?.get('chaewon') || null,
+      animName: 'idle',
+      animElapsedMs: 0,
+      holdTimerMs: 0,
+      danceToggle: false,
+      specialAnimUntilMs: 0,
+    };
+    this.eunchaeChar = {
+      loaded: stage.extraChars?.get('eunchae') || null,
+      animName: 'idle',
+      animElapsedMs: 0,
+      holdTimerMs: 0,
+      danceToggle: false,
+      specialAnimUntilMs: 0,
+    };
+
+    this.audio.setSongBuffers(instBuf, bfBuf, oppBuf);
+    const audioDurMs = this.audio.getSongDurationMs();
+    // If real audio decoded and chart has leftover post-audio template sections (like Garcello's Fading),
+    // align song duration cleanly to the real decoded audio length.
+    const hasExcessPostAudioNotes =
+      audioDurMs > 5000 && chart.notes.some((n) => n.timeMs > audioDurMs + 2500);
+    this.songDurationMs =
+      audioDurMs > 5000 && hasExcessPostAudioNotes
+        ? audioDurMs
+        : Math.max(chart.durationMs, audioDurMs);
+
+    // Stage-accurate camera setup (respects low-zoom stages like sserafim 0.5x while giving cramped stages breathing room)
+    const rawZoom = stage.config.cameraZoom || 0.9;
+    this.stageDefaultZoom = stage.id === 'babsBackyard' ? rawZoom : rawZoom > 0.92 ? 0.92 : Math.max(0.42, rawZoom);
+    this.camBaseZoom = this.stageDefaultZoom;
+    this.camZoom = this.camBaseZoom;
+    this.camBopIntensity = 1.0;
+    this.camBopRate = 4;
+
+    const bfPos = stage.config.characters.bf.position;
+    const dadPos = stage.config.characters.dad.position;
+    const gfPos = stage.config.characters.gf.position;
+    const initialCam = computeCameraFocusTarget({
+      target: 'mid',
+      stageId: stage.id,
+      stageZoom: this.stageDefaultZoom,
+      bfPos,
+      dadPos,
+      gfPos,
+    });
+    this.camTargetX = initialCam.x;
+    this.camTargetY = initialCam.y;
+    this.camX = this.camTargetX;
+    this.camY = this.camTargetY;
+
+    this.resetRunState(skipCountdown);
+    this.setState('playing');
+    this.startLoop();
+  }
+
+  private resetRunState(skipCountdown = false): void {
+    const targetKeys = resolveTargetKeyCount(this.chart?.keyCount, this.settings.keyCount);
+    this.activeKeyCount = targetKeys;
+    const rawNotes = resetChartNoteStates(this.chart?.notes || []).map((n) => ({
+      ...n,
+      isPlayer: this.settings.playAsOpponent ? !n.isPlayer : n.isPlayer,
+    }));
+    const expanded = expandNotesToKeyCount(rawNotes, targetKeys);
+    this.notes =
+      this.songDurationMs > 5000
+        ? expanded.filter((n) => n.timeMs <= this.songDurationMs + 300)
+        : expanded;
+
+    this.processedEventIdx = 0;
+    this.lastBeat = -999;
+    this.lastStep = -999;
+    this.keyboardHeldDirs.fill(false);
+    this.touchHeldDirs.fill(false);
+    this.heldDirs.fill(false);
+    this.oppConfirmTimers.fill(0);
+    this.playerConfirmTimers.fill(0);
+    this.canvasPointers.clear();
+    this.trainMoving = false;
+    this.trainX = 2000;
+    this.trainCooldownBeats = 0;
+    this.fastCarActive = false;
+    this.fastCarX = -1200;
+    this.lightningFlashAlpha = 0;
+    this.lightningAnimRemainingMs = 0;
+    this.screenShakeTrauma = 0;
+    this.inkOverlayAlpha = 0;
+    this.runningTankmen = [];
+    this.spraycan = { active: false, x: 0, y: 0, vx: 0, vy: 0, rot: 0, state: 'flying', elapsedMs: 0 };
+    this.gfDemonFlashMs = 0;
+    this.sserafimVisible = [true, false, false, false, false, true];
+    this.sserafimSinging = [false, false, false, false, false, false];
+    this.sserafimDarkAmt = 0;
+    this.sserafimCoverVisible = false;
+    this.sserafimFlashAlpha = 0;
+    this.sserafimLightsAlpha = 0;
+    this.sserafimPulseActive = false;
+    this.tiaraVisible = false;
+    this.spoonVisible = false;
+    this.tiaraAnim = 'idle';
+    this.tiaraAnimElapsedMs = 0;
+    this.spoonAnim = 'idle';
+    this.spoonAnimElapsedMs = 0;
+    this.nmHallwayLoopIdx = 0;
+    this.nmDarkMode = false;
+    this.nmStairsMode = false;
+    this.nmScrollOffset = 0;
+    this.sansBattleUI = false;
+    this.sansDodgeWindow = null;
+    this.sansDodgeAnimMs = 0;
+    this.sansBlasters = [];
+    this.visualHealth = 1.0;
+    this.audio.setPlaybackRate(this.settings.playbackRate || 1);
+
+    for (const s of this.splashPool) s.active = false;
+    for (const p of this.popupPool) p.active = false;
+
+    this.stats = {
+      score: 0,
+      misses: 0,
+      combo: 0,
+      maxCombo: 0,
+      health: 1.0,
+      sick: 0,
+      good: 0,
+      bad: 0,
+      shit: 0,
+      accuracy: 100,
+      rank: 'S+',
+      victory: false,
+      songTimeMs: 0,
+      durationMs: this.songDurationMs,
+    };
+
+    if (skipCountdown) {
+      this.countdownActive = false;
+      this.songStarted = true;
+      this.songTimeMs = 0;
+      this.audio.playSong(0);
+    } else {
+      const crochet = (60 / (this.chart?.bpm || 120)) * 1000;
+      this.countdownActive = true;
+      this.countdownElapsedMs = 0;
+      this.countdownStage = -1;
+      this.songStarted = false;
+      this.songTimeMs = -crochet * 5;
+    }
+
+    this.onStatsUpdate({ ...this.stats });
+  }
+
+  restartSong(): void {
+    if (!this.chart) return;
+    this.audio.stopMenuMusic();
+    this.audio.stopSong();
+    this.resetRunState(false);
+    this.setState('playing');
+  }
+
+  pause(): void {
+    if (this.gameState !== 'playing') return;
+    this.audio.pauseSong();
+    this.releaseAllInputs();
+    this.render();
+    this.setState('paused');
+  }
+
+  resume(): void {
+    if (this.gameState !== 'paused') return;
+    if (this.songStarted) {
+      this.audio.resumeSong();
+    }
+    this.lastPerfTime = performance.now();
+    this.setState('playing');
+  }
+
+  stop(): void {
+    this.audio.stopSong();
+    this.releaseAllInputs();
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private setState(next: GameState): void {
+    this.gameState = next;
+    document.body.dataset.state = next;
+    this.onStateChange(next, { ...this.stats });
+  }
+
+  private startLoop(): void {
+    if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    this.lastPerfTime = performance.now();
+    this.renderCooldownMs = 0;
+    const tick = (now: number) => {
+      if (this.disposed) return;
+      const rawDt = (now - this.lastPerfTime) / 1000;
+      this.lastPerfTime = now;
+      const dt = Math.min(Math.max(rawDt, 0), 0.05);
+
+      if (this.gameState === 'playing') {
+        this.update(dt);
+        this.renderCooldownMs -= dt * 1000;
+        if (this.renderCooldownMs <= 0) {
+          const r0 = performance.now();
+          this.render();
+          const renderMs = performance.now() - r0;
+          const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver;
+          this.renderCooldownMs = isAutomated ? Math.max(280, renderMs * 3) : renderMs > 10 ? 24 : 0;
+        }
+      }
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private isMineKind(kind?: string): boolean {
+    return kind === 'hurt' || kind === 'mine' || kind === 'blue_bone';
+  }
+
+  private resolveFightAnimation(kind: string, side: 'player' | 'opp'): string | null {
+    if (side === 'player') {
+      if (kind.includes('blockhigh')) return 'block';
+      if (kind.includes('blockspin')) return 'block';
+      if (kind.includes('dodgehigh')) return 'dodge';
+      if (kind.includes('dodgelow')) return 'dodge';
+      if (kind.includes('punchhighblocked')) return 'block';
+      if (kind.includes('punchlowdodged')) return 'dodge';
+      if (kind.includes('punchhigh')) return 'punchHigh1';
+      if (kind.includes('hithigh')) return 'hitHigh';
+      if (kind.includes('uppercut')) return 'hitHigh';
+      return 'punchHigh1';
+    }
+    if (kind.includes('block')) return 'block';
+    if (kind.includes('dodge')) return 'dodge';
+    if (kind.includes('uppercutprep')) return 'uppercutPrep';
+    if (kind.includes('uppercut')) return 'uppercut';
+    if (kind.includes('punch')) return 'punchHigh1';
+    if (kind.includes('hit')) return 'hitHigh';
+    return 'punchHigh1';
+  }
+
+  private update(dt: number): void {
+    if (!this.chart) return;
+    const rate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
+    const dtMs = dt * 1000 * rate;
+    const crochetMs = (60 / this.chart.bpm) * 1000;
+
+    // 1. Countdown or Audio-synced Song Time
+    if (this.countdownActive) {
+      this.countdownElapsedMs += dtMs;
+      this.songTimeMs = -crochetMs * 5 + this.countdownElapsedMs;
+
+      const stage = Math.floor(this.countdownElapsedMs / crochetMs);
+      if (stage !== this.countdownStage && stage >= 0 && stage <= 3) {
+        this.countdownStage = stage;
+        const sfxNames = ['introTHREE', 'introTWO', 'introONE', 'introGO'];
+        this.audio.playSfx(sfxNames[stage], 0.75);
+        this.onBeatHit(stage - 5);
+      }
+
+      if (this.countdownElapsedMs >= crochetMs * 5) {
+        this.countdownActive = false;
+        this.songStarted = true;
+        this.songTimeMs = 0;
+        this.audio.playSong(0);
+      }
+    } else if (this.songStarted) {
+      if (this.audio.hasPlaybackStarted()) {
+        this.songTimeMs = this.audio.getCurrentTimeMs();
+      } else {
+        this.songTimeMs = Math.max(0, this.songTimeMs);
+      }
+    }
+
+    const effectiveTimeMs = this.songTimeMs - this.settings.audioOffsetMs;
+
+    // 2. Conductor Beat/Step Evaluation
+    const cond = evaluateConductor(effectiveTimeMs, this.chart.timeChanges, this.chart.bpm);
+    if (this.songStarted && cond.curBeat > this.lastBeat) {
+      this.lastBeat = cond.curBeat;
+      this.onBeatHit(cond.curBeat);
+    }
+    if (this.songStarted && cond.curStep > this.lastStep) {
+      this.lastStep = cond.curStep;
+      this.onStepHit(cond.curStep);
+    }
+
+    // 3. Process Chart Events (FocusCamera, ZoomCamera, SetCameraBop, PlayAnimation, ScreenShake, sserafim*, etc.)
+    while (
+      this.processedEventIdx < this.chart.events.length &&
+      this.chart.events[this.processedEventIdx].t <= effectiveTimeMs
+    ) {
+      const ev = this.chart.events[this.processedEventIdx];
+      this.handleChartEvent(ev.e, ev.v);
+      this.processedEventIdx++;
+    }
+
+    // 4. Process Opponent Auto-Sing Notes & Botplay
+    for (let i = 0; i < this.notes.length; i++) {
+      const note = this.notes[i];
+      if (note.hit || note.missed) continue;
+
+      const localLane = note.isPlayer ? note.lane : Math.max(0, note.lane - this.activeKeyCount);
+      const isMine = this.isMineKind(note.kind);
+
+      if (note.kind === 'non_scoreable' && effectiveTimeMs >= note.timeMs) {
+        note.hit = true;
+        continue;
+      }
+
+      if (!note.isPlayer && effectiveTimeMs >= note.timeMs) {
+        note.hit = true;
+        if (!isMine) {
+          this.oppConfirmTimers[localLane] = 140;
+          const actor = this.settings.playAsOpponent ? this.bfChar : this.oppChar;
+
+          if (note.kind === 'weekend-1-lightcan') {
+            this.triggerCharacterAnim(actor, 'lightCan', 550);
+          } else if (note.kind === 'weekend-1-kickcan' || note.kind === 'spraycan') {
+            this.triggerCharacterAnim(actor, 'kickCan', 550);
+            this.launchSpraycan();
+          } else if (note.kind && note.kind.startsWith('weekend-1-') && this.chart.songId === 'blazin') {
+            const fightAnim = this.resolveFightAnimation(note.kind, 'opp') || SING_ANIMS[note.direction];
+            this.triggerCharacterAnim(actor, fightAnim, 480);
+          } else if (this.stage?.id === 'babsBackyard' && note.kind === 'Tiara') {
+            this.tiaraVisible = true;
+            this.tiaraAnim = SING_ANIMS[note.direction];
+            this.tiaraAnimElapsedMs = 0;
+          } else if (this.stage?.id === 'babsBackyard' && (note.kind === 'Blank1' || note.kind === 'Blank2')) {
+            this.tiaraVisible = true;
+            this.spoonVisible = true;
+            const bAnim = note.kind === 'Blank1' ? 'blank1' : 'blank2';
+            this.tiaraAnim = bAnim;
+            this.tiaraAnimElapsedMs = 0;
+            this.spoonAnim = bAnim;
+            this.spoonAnimElapsedMs = 0;
+          } else if (this.stage?.id === 'babsBackyard' && (note.kind === 'tiaraMine' || note.kind === 'spoonMine')) {
+            if (note.kind === 'tiaraMine') {
+              this.tiaraVisible = true;
+              this.tiaraAnim = 'mine';
+              this.tiaraAnimElapsedMs = 0;
+            } else {
+              this.spoonVisible = true;
+              this.spoonAnim = 'mine';
+              this.spoonAnimElapsedMs = 0;
+            }
+          } else if (this.stage?.id === 'sserafim') {
+            const anim = SING_ANIMS[note.direction];
+            if (this.sserafimSinging[0]) this.triggerCharacterAnim(this.yunjinChar, anim, 440);
+            if (this.sserafimSinging[1]) this.triggerCharacterAnim(this.oppChar, anim, 440);
+            if (this.sserafimSinging[2]) this.triggerCharacterAnim(this.chaewonChar, anim, 440);
+            if (this.sserafimSinging[3]) this.triggerCharacterAnim(this.eunchaeChar, anim, 440);
+            if (!this.sserafimSinging[0] && !this.sserafimSinging[1] && !this.sserafimSinging[2] && !this.sserafimSinging[3]) {
+              this.triggerCharacterAnim(actor, anim, 440);
+            }
+          } else {
+            this.triggerCharacterAnim(actor, SING_ANIMS[note.direction], 440);
+          }
+
+          if (note.sustainLengthMs > 0) {
+            note.holding = true;
+          }
+        }
+      } else if (note.isPlayer && this.settings.botplay && effectiveTimeMs >= note.timeMs) {
+        if (isMine) {
+          note.hit = true; // Botplay cleanly avoids hurt/blue_bone mines
+        } else {
+          this.registerPlayerHit(note, 0);
+        }
+      } else if (note.isPlayer && effectiveTimeMs > note.timeMs + SAFE_ZONE_OFFSET_MS) {
+        if (isMine || note.kind === 'non_scoreable') {
+          note.hit = true;
+        } else {
+          note.missed = true;
+          if (note.kind === 'orange_bone') {
+            this.stats.health = clampHealth(this.stats.health - 0.28);
+            this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.35);
+          } else if (note.kind === 'weekend-1-firegun' && this.spraycan.active && this.spraycan.state === 'flying') {
+            this.spraycan.state = 'exploded';
+            this.spraycan.elapsedMs = 0;
+            this.stats.health = clampHealth(this.stats.health - 0.32);
+            this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.5);
+          }
+          this.registerMiss(note.direction);
+        }
+      }
+    }
+
+    // 5. Update Active Sustain Holds
+    for (let i = 0; i < this.notes.length; i++) {
+      const note = this.notes[i];
+      if (!note.holding || note.sustainCompleted) continue;
+
+      const localLane = note.isPlayer ? note.lane : Math.max(0, note.lane - this.activeKeyCount);
+      const endMs = note.timeMs + note.sustainLengthMs;
+
+      if (!note.isPlayer) {
+        this.oppConfirmTimers[localLane] = 90;
+        const actor = this.settings.playAsOpponent ? this.bfChar : this.oppChar;
+        actor.holdTimerMs = Math.max(actor.holdTimerMs, 180);
+        if (effectiveTimeMs >= endMs) {
+          note.holding = false;
+          note.sustainCompleted = true;
+        }
+      } else {
+        const keyHeld = this.settings.botplay || Boolean(this.heldDirs[localLane]);
+        if (keyHeld) {
+          note.sustainProgressMs = Math.min(note.sustainLengthMs, effectiveTimeMs - note.timeMs);
+          this.playerConfirmTimers[localLane] = 90;
+          const actor = this.settings.playAsOpponent ? this.oppChar : this.bfChar;
+          actor.holdTimerMs = Math.max(actor.holdTimerMs, 180);
+          this.stats.health = clampHealth(this.stats.health + dt * 0.22);
+          this.stats.score += Math.round(dt * 250);
+          if (effectiveTimeMs >= endMs) {
+            note.holding = false;
+            note.sustainCompleted = true;
+          }
+        } else {
+          note.holding = false;
+          if (endMs - effectiveTimeMs > 120) {
+            this.stats.health = clampHealth(this.stats.health - 0.03);
+          } else {
+            note.sustainCompleted = true;
+          }
+        }
+      }
+    }
+
+    // 6. Update Characters, Camera, Stage Props, Week 7 Tankmen, 2hot Spraycan, Sserafim & Indie Cross FX
+    this.updateCharacterRuntime(this.bfChar, dtMs);
+    this.updateCharacterRuntime(this.oppChar, dtMs);
+    this.updateCharacterRuntime(this.gfChar, dtMs);
+    this.updateCharacterRuntime(this.yunjinChar, dtMs);
+    this.updateCharacterRuntime(this.chaewonChar, dtMs);
+    this.updateCharacterRuntime(this.eunchaeChar, dtMs);
+    this.tiaraAnimElapsedMs += dtMs;
+    this.spoonAnimElapsedMs += dtMs;
+
+    if (this.stage?.id === 'bendyChase') {
+      this.nmScrollOffset = (this.nmScrollOffset + dt * 950) % 2400;
+    }
+
+    // Update Indie Cross Sans dodge alert window & auto-dodge cleanly under Botplay!
+    if (this.sansDodgeWindow && this.sansDodgeWindow.active) {
+      this.sansDodgeWindow.elapsedMs += dtMs;
+      if (this.settings.botplay && !this.sansDodgeWindow.dodged && this.sansDodgeWindow.elapsedMs >= 160) {
+        this.triggerDodge();
+      } else if (this.sansDodgeWindow.elapsedMs >= this.sansDodgeWindow.deadlineMs) {
+        if (!this.sansDodgeWindow.dodged) {
+          this.audio.playSfx('sansAttack', 0.85);
+          this.stats.health = clampHealth(this.stats.health - 0.55);
+          this.stats.misses++;
+          this.stats.combo = 0;
+          this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.55);
+          this.triggerCharacterAnim(this.bfChar, 'singDOWNmiss', 450);
+        }
+        this.sansDodgeWindow = null;
+        this.stats.sansDodgeActive = false;
+      }
+    } else {
+      this.stats.sansDodgeActive = false;
+    }
+    if (this.sansDodgeAnimMs > 0) {
+      this.sansDodgeAnimMs = Math.max(0, this.sansDodgeAnimMs - dtMs);
+    }
+    for (let i = this.sansBlasters.length - 1; i >= 0; i--) {
+      this.sansBlasters[i].elapsedMs += dtMs;
+      if (this.sansBlasters[i].elapsedMs > 950) {
+        this.sansBlasters.splice(i, 1);
+      }
+    }
+
+    const camLerp = 1 - Math.exp(-dt * 4.5);
+    this.camX += (this.camTargetX - this.camX) * camLerp;
+    this.camY += (this.camTargetY - this.camY) * camLerp;
+    this.camZoom += (this.camBaseZoom - this.camZoom) * (1 - Math.exp(-dt * 5.0));
+    this.hudZoom += (1.0 - this.hudZoom) * (1 - Math.exp(-dt * 6.0));
+    this.iconScale += (1.0 - this.iconScale) * (1 - Math.exp(-dt * 9.0));
+
+    if (this.settings.smoothHp) {
+      this.visualHealth += (this.stats.health - this.visualHealth) * (1 - Math.exp(-dt * 14));
+    } else {
+      this.visualHealth = this.stats.health;
+    }
+
+    for (let d = 0; d < MAX_KEYS; d++) {
+      if (this.oppConfirmTimers[d] > 0) this.oppConfirmTimers[d] = Math.max(0, this.oppConfirmTimers[d] - dtMs);
+      if (this.playerConfirmTimers[d] > 0) this.playerConfirmTimers[d] = Math.max(0, this.playerConfirmTimers[d] - dtMs);
+    }
+
+    // Philly Train & Week 4 FastCar updates
+    if (this.trainMoving) {
+      this.trainX -= dt * 2600;
+      if (this.trainX < -3200) {
+        this.trainMoving = false;
+        this.trainX = 2000;
+      }
+    }
+    if (this.fastCarActive) {
+      this.fastCarX += dt * 3100;
+      if (this.fastCarX > 3200) {
+        this.fastCarActive = false;
+        this.fastCarX = -1200;
+      }
+    }
+
+    // Week 7 Running Tankmen update
+    for (let i = this.runningTankmen.length - 1; i >= 0; i--) {
+      const tm = this.runningTankmen[i];
+      tm.elapsedMs += dtMs;
+      tm.x += tm.vx * dt;
+      if (tm.elapsedMs > 2800 || tm.x < -800 || tm.x > 2600) {
+        this.runningTankmen.splice(i, 1);
+      }
+    }
+
+    // Weekend 1 2hot Spraycan update
+    if (this.spraycan.active) {
+      this.spraycan.elapsedMs += dtMs;
+      if (this.spraycan.state === 'flying') {
+        this.spraycan.x += this.spraycan.vx * dt;
+        this.spraycan.y += this.spraycan.vy * dt;
+        this.spraycan.vy += 880 * dt;
+        this.spraycan.rot += dt * 9;
+        if (this.spraycan.elapsedMs > 2200) this.spraycan.active = false;
+      } else if (this.spraycan.elapsedMs > 520) {
+        this.spraycan.active = false;
+      }
+    }
+
+    if (this.phillyLightAlpha > 0.25) {
+      this.phillyLightAlpha = Math.max(0.25, this.phillyLightAlpha - dt * 0.45);
+    }
+    if (this.lightningFlashAlpha > 0) {
+      this.lightningFlashAlpha = Math.max(0, this.lightningFlashAlpha - dt * 2.0);
+    }
+    if (this.lightningAnimRemainingMs > 0) {
+      this.lightningAnimRemainingMs = Math.max(0, this.lightningAnimRemainingMs - dtMs);
+    }
+    if (this.screenShakeTrauma > 0) {
+      this.screenShakeTrauma = Math.max(0, this.screenShakeTrauma - dt * 2.8);
+    }
+    if (this.inkOverlayAlpha > 0) {
+      this.inkOverlayAlpha = Math.max(0, this.inkOverlayAlpha - dt * 0.35);
+    }
+    if (this.gfDemonFlashMs > 0) {
+      this.gfDemonFlashMs = Math.max(0, this.gfDemonFlashMs - dtMs);
+    }
+    if (this.sserafimFlashAlpha > 0) {
+      this.sserafimFlashAlpha = Math.max(0, this.sserafimFlashAlpha - dt * 1.1);
+    }
+    if (this.sserafimLightsAlpha > 0 && !this.sserafimPulseActive) {
+      this.sserafimLightsAlpha = Math.max(0, this.sserafimLightsAlpha - dt * 0.9);
+    }
+
+    // Pooled splashes & popups
+    for (const s of this.splashPool) {
+      if (!s.active) continue;
+      s.elapsedMs += dtMs;
+      if (s.elapsedMs > 280) s.active = false;
+    }
+    for (const p of this.popupPool) {
+      if (!p.active) continue;
+      p.elapsedMs += dtMs;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 980 * dt;
+      if (p.elapsedMs > 850) p.active = false;
+    }
+
+    // 7. Check Defeat or Victory
+    if (this.stats.health <= 0) {
+      if (this.settings.botplay || this.settings.noFail) {
+        this.stats.health = 0.04;
+      } else {
+        this.stats.health = 0;
+        this.stats.victory = false;
+        this.audio.stopSong();
+        this.audio.playSfx('gameover', 0.9);
+        this.setState('gameover');
+        return;
+      }
+    }
+
+    if (this.songStarted && this.songTimeMs >= this.songDurationMs) {
+      this.stats.victory = true;
+      this.stats.songTimeMs = this.songDurationMs;
+      this.audio.stopSong();
+      this.setState('gameover');
+      return;
+    }
+
+    // Throttled HUD stat sync (~10Hz)
+    this.hudEmitAccMs += dtMs;
+    if (this.hudEmitAccMs >= 100) {
+      this.hudEmitAccMs = 0;
+      this.stats.songTimeMs = Math.max(0, this.songTimeMs);
+      this.stats.durationMs = this.songDurationMs;
+      this.onStatsUpdate({ ...this.stats });
+    }
+  }
+
+  private launchSpraycan(): void {
+    if (!this.stage) return;
+    const dadPos = this.stage.config.characters.dad.position;
+    this.spraycan = {
+      active: true,
+      x: dadPos[0] + 180,
+      y: dadPos[1] - 210,
+      vx: 720,
+      vy: -560,
+      rot: 0,
+      state: 'flying',
+      elapsedMs: 0,
+    };
+  }
+
+  private getCharacterClipDurationMs(runtime: CharacterRuntime, animName: string): number {
+    const loaded = runtime.loaded;
+    if (!loaded) return 0;
+    const animDef =
+      loaded.config.animations.find((a) => a.name === animName) ||
+      loaded.config.animations.find((a) => a.name === 'idle') ||
+      loaded.config.animations[0];
+    if (!animDef) return 0;
+    const fps = animDef.frameRate || loaded.animateAtlas?.frameRate || 24;
+
+    if (loaded.type === 'animateatlas' && loaded.animateAtlas) {
+      const clip =
+        loaded.animateAtlas.clips.get(animDef.prefix) ||
+        [...loaded.animateAtlas.clips.values()][0];
+      const count = animDef.frameIndices?.length || clip?.duration || 1;
+      return (count / fps) * 1000;
+    }
+    if (loaded.type === 'sparrow' && loaded.sparrowAtlas) {
+      const frames = getFramesByPrefix(loaded.sparrowAtlas.frames, animDef.prefix, animDef.frameIndices);
+      return ((frames.length || 1) / fps) * 1000;
+    }
+    return 0;
+  }
+
+  private onBeatHit(beat: number): void {
+    this.iconScale = 1.2;
+    this.onBeatPulse?.(beat);
+
+    const bopRate = Math.max(1, this.camBopRate || 4);
+    if (beat >= 0 && beat % bopRate === 0) {
+      this.camZoom += 0.025 * this.camBopIntensity;
+      this.hudZoom += 0.035 * this.camBopIntensity;
+      this.phillyLightIdx = (this.phillyLightIdx + 1) % PHILLY_LIGHT_COLORS.length;
+      this.phillyLightAlpha = 1.0;
+    }
+
+    if (this.stage?.id === 'phillyTrain' && beat > 0 && beat % 8 === 0 && !this.trainMoving) {
+      this.trainCooldownBeats++;
+      if (this.trainCooldownBeats >= 1) {
+        this.trainCooldownBeats = 0;
+        this.trainMoving = true;
+        this.trainX = 2000;
+        this.screenShakeTrauma = 0.25;
+      }
+    }
+
+    if (
+      (this.stage?.id === 'limoRide' || this.stage?.id === 'limoRideErect') &&
+      beat > 4 &&
+      beat % 14 === 0 &&
+      !this.fastCarActive
+    ) {
+      this.fastCarActive = true;
+      this.fastCarX = -1200;
+      this.screenShakeTrauma = 0.22;
+    }
+
+    if (
+      (this.stage?.id === 'spookyMansion' || this.stage?.id === 'spookyMansionErect') &&
+      beat > 2 &&
+      beat % 12 === 0
+    ) {
+      this.lightningFlashAlpha = 0.72;
+      this.lightningAnimRemainingMs = 680;
+      this.screenShakeTrauma = 0.34;
+      this.audio.playSfx(beat % 24 === 0 ? 'thunder2' : 'thunder1', 0.65);
+      this.triggerCharacterAnim(this.bfChar, 'scared', 650);
+      this.triggerCharacterAnim(this.gfChar, 'scared', 650);
+    }
+
+    // Week 7 Stress: GF speaker shooter & running tankman soldiers!
+    if (
+      (this.stage?.id === 'tankmanBattlefield' || this.stage?.id === 'tankmanBattlefieldErect') &&
+      this.chart?.songId === 'stress' &&
+      beat >= 4
+    ) {
+      if (beat % 2 === 0 && this.runningTankmen.length < 4) {
+        const fromRight = beat % 4 === 0;
+        this.runningTankmen.push({
+          x: fromRight ? 1850 : -150,
+          y: 780 + (beat % 3) * 28,
+          vx: fromRight ? -560 : 560,
+          flipX: !fromRight,
+          elapsedMs: 0,
+          shot: false,
+        });
+        const shootAnim = `shoot${1 + (Math.abs(beat) % 4)}`;
+        if (this.gfChar.loaded?.config.animations.some((a) => a.name === shootAnim)) {
+          this.triggerCharacterAnim(this.gfChar, shootAnim, 380);
+        }
+      }
+      // Stress GF demon moment near climax
+      if (beat >= 96 && beat <= 104) {
+        this.gfDemonFlashMs = 380;
+      }
+    }
+
+      // Babs Sneed HARDPORT beats: beat 208 shows Tiara & Spoon; beat 212/228 blanks; beat 301 Babs jumpin
+      if (this.stage?.id === 'babsBackyard') {
+        if (beat >= 208) {
+          this.tiaraVisible = true;
+          this.spoonVisible = true;
+        }
+        if (beat === 212 || beat === 228) {
+          this.tiaraAnim = 'blank1';
+          this.tiaraAnimElapsedMs = 0;
+          this.spoonAnim = 'blank1';
+          this.spoonAnimElapsedMs = 0;
+        } else if (beat >= 208 && this.tiaraAnim === 'idle') {
+          this.tiaraAnimElapsedMs = 0;
+          this.spoonAnimElapsedMs = 0;
+        }
+        if (beat === 267) {
+          this.camBaseZoom = 1.0;
+        }
+        if (beat === 301) {
+          this.triggerCharacterAnim(this.oppChar, 'jumpin', 650);
+        }
+      }
+
+      // GF dances every beat (unless locked in scared/shoot/alt pose; Ballistic uses Whitty scared pose)
+      this.gfChar.danceToggle = !this.gfChar.danceToggle;
+      if (this.gfChar.holdTimerMs <= 0) {
+        const useBallisticScared =
+          this.stage?.id === 'whittyAlleyBallistic' &&
+          this.gfChar.loaded?.config.animations.some((a) => a.name === 'scared');
+        const hasDanceLeft = this.gfChar.loaded?.config.animations.some((a) => a.name === 'danceLeft');
+        const targetGfAnim = useBallisticScared
+          ? 'scared'
+          : hasDanceLeft
+            ? this.gfChar.danceToggle
+              ? 'danceLeft'
+              : 'danceRight'
+            : 'idle';
+        const curDur = this.getCharacterClipDurationMs(this.gfChar, this.gfChar.animName);
+        if (this.gfChar.animName !== targetGfAnim || this.gfChar.animElapsedMs >= curDur - 30) {
+          this.playCharacterAnim(this.gfChar, targetGfAnim);
+        }
+      }
+
+      // Sserafim extra members dance cleanly every beat
+      if (this.stage?.id === 'sserafim') {
+        if (this.yunjinChar.holdTimerMs <= 0 && this.yunjinChar.specialAnimUntilMs <= 0) {
+          this.playCharacterAnim(this.yunjinChar, 'idle');
+        }
+        if (this.chaewonChar.holdTimerMs <= 0) {
+          this.playCharacterAnim(this.chaewonChar, 'idle');
+        }
+        if (this.eunchaeChar.holdTimerMs <= 0) {
+          this.playCharacterAnim(this.eunchaeChar, 'idle');
+        }
+      }
+
+      // BF & Opponent idle dance ONLY when not singing AND not mid-idle-animation (fixes Pico freeze bug!)
+      if (this.bfChar.holdTimerMs <= 0 && this.bfChar.specialAnimUntilMs <= 0) {
+        const hasBfDance = this.bfChar.loaded?.config.animations.some((a) => a.name === 'danceLeft');
+        if (hasBfDance) {
+          this.bfChar.danceToggle = !this.bfChar.danceToggle;
+          const tBf = this.bfChar.danceToggle ? 'danceLeft' : 'danceRight';
+          const dBf = this.getCharacterClipDurationMs(this.bfChar, this.bfChar.animName);
+          if (this.bfChar.animName !== tBf || this.bfChar.animElapsedMs >= dBf - 30) {
+            this.playCharacterAnim(this.bfChar, tBf);
+          }
+        } else {
+          const bfClipMs = this.getCharacterClipDurationMs(this.bfChar, this.bfChar.animName);
+          if (this.bfChar.animName !== 'idle' || this.bfChar.animElapsedMs >= bfClipMs - 30) {
+            this.playCharacterAnim(this.bfChar, 'idle');
+          }
+        }
+      }
+      if (this.oppChar.holdTimerMs <= 0 && this.oppChar.specialAnimUntilMs <= 0) {
+        const hasDance = this.oppChar.loaded?.config.animations.some((a) => a.name === 'danceLeft');
+        if (hasDance) {
+          this.oppChar.danceToggle = !this.oppChar.danceToggle;
+          const target = this.oppChar.danceToggle ? 'danceLeft' : 'danceRight';
+          const dur = this.getCharacterClipDurationMs(this.oppChar, this.oppChar.animName);
+          if (this.oppChar.animName !== target || this.oppChar.animElapsedMs >= dur - 30) {
+            this.playCharacterAnim(this.oppChar, target);
+          }
+        } else {
+          const oppClipMs = this.getCharacterClipDurationMs(this.oppChar, this.oppChar.animName);
+          if (this.oppChar.animName !== 'idle' || (beat % 2 === 0 && this.oppChar.animElapsedMs >= oppClipMs - 30)) {
+            this.playCharacterAnim(this.oppChar, 'idle');
+          }
+        }
+      }
+    }
+
+  private onStepHit(step: number): void {
+    const songId = (this.chart?.songId || '').toLowerCase();
+    // Nightmare Run hallway loops + dark switches + diagonal stairs section
+    if (this.stage?.id === 'bendyChase') {
+      if (step % 16 === 0) {
+        this.nmHallwayLoopIdx = (this.nmHallwayLoopIdx + 1) % 5;
+      }
+      const inDark =
+        (step >= 411 && step < 475) ||
+        (step >= 539 && step < 667) ||
+        (step >= 1303 && step < 1431) ||
+        (step >= 1659 && step < 1787) ||
+        (step >= 1930 && step < 2058);
+      this.nmDarkMode = inDark;
+      this.nmStairsMode = step >= 768 && step < 1024;
+    }
+
+    // Burning In Hell & Sansational Dodge Alarms + Gaster Blasters + Battle UI
+    if (this.stage?.id === 'sansHall' && (songId === 'burning-in-hell' || songId === 'sansational')) {
+      if (songId === 'burning-in-hell') {
+        this.sansBattleUI = (step >= 378 && step <= 895) || (step >= 1149 && step <= 1408);
+        if (BIH_DODGE_STEPS.has(step) && (!this.sansDodgeWindow || !this.sansDodgeWindow.active)) {
+          const crochetMs = (60 / (this.chart?.bpm || 170)) * 1000;
+          this.sansDodgeWindow = {
+            active: true,
+            step,
+            elapsedMs: 0,
+            deadlineMs: Math.max(580, crochetMs * 2.1),
+            dodged: false,
+          };
+          this.stats.sansDodgeActive = true;
+          this.audio.playSfx('sansNotice', 0.8);
+          this.onStatsUpdate({ ...this.stats });
+        }
+        if (BIH_BLASTER_STEPS.has(step)) {
+          this.audio.playSfx('readyGas', 0.7);
+          this.sansBlasters.push({
+            elapsedMs: 0,
+            y: 230 + (step % 3) * 85,
+            side: step % 2 === 0 ? 1 : -1,
+          });
+          this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.28);
+          if (this.settings.botplay || this.sansDodgeAnimMs > 0) {
+            this.triggerCharacterAnim(this.bfChar, 'dodge', 420);
+          }
+        }
+      } else if (songId === 'sansational' && step === 560 && !this.sansDodgeWindow?.active) {
+        const crochetMs = (60 / (this.chart?.bpm || 145)) * 1000;
+        this.sansDodgeWindow = {
+          active: true,
+          step,
+          elapsedMs: 0,
+          deadlineMs: Math.max(600, crochetMs * 2.1),
+          dodged: false,
+        };
+        this.stats.sansDodgeActive = true;
+        this.audio.playSfx('sansNotice', 0.8);
+        this.onStatsUpdate({ ...this.stats });
+      }
+    }
+  }
+
+  public triggerDodge(): void {
+    if (this.gameState !== 'playing') return;
+    this.sansDodgeAnimMs = 460;
+    this.triggerCharacterAnim(this.bfChar, 'dodge', 460);
+    this.audio.playSfx('sansDodge', 0.8);
+    if (this.sansDodgeWindow && this.sansDodgeWindow.active && !this.sansDodgeWindow.dodged) {
+      this.sansDodgeWindow.dodged = true;
+      this.audio.playSfx('sansAttack', 0.65);
+      this.stats.score += 350;
+      this.stats.health = clampHealth(this.stats.health + 0.08);
+      this.stats.sansDodgeActive = false;
+      this.sansDodgeWindow = null;
+      this.onStatsUpdate({ ...this.stats });
+    }
+  }
+
+  private handleChartEvent(name: string, value: unknown): void {
+    if (!this.stage) return;
+    if (name === 'FocusCamera') {
+      const vObj = value && typeof value === 'object' ? (value as { char?: number; x?: number; y?: number }) : {};
+      const target = typeof value === 'number' ? value : vObj.char ?? 0;
+
+      if (this.stage.id === 'babsBackyard') {
+        this.camBaseZoom = target === 1 ? 0.78 : 1.12;
+      }
+
+      if (target === -1 && typeof vObj.x === 'number' && typeof vObj.y === 'number') {
+        this.camTargetX = vObj.x;
+        this.camTargetY = vObj.y;
+        return;
+      }
+
+      const bfPos = this.stage.config.characters.bf.position;
+      const dadPos = this.stage.config.characters.dad.position;
+      const gfPos = this.stage.config.characters.gf.position;
+      const focus = computeCameraFocusTarget({
+        target: target === 0 ? 'bf' : target === 1 ? 'dad' : 'gf',
+        stageId: this.stage.id,
+        stageZoom: this.stageDefaultZoom,
+        bfPos,
+        dadPos,
+        gfPos,
+        bfOff: this.stage.config.characters.bf.cameraOffsets,
+        dadOff: this.stage.config.characters.dad.cameraOffsets,
+        gfOff: this.stage.config.characters.gf.cameraOffsets,
+      });
+      this.camTargetX = focus.x;
+      this.camTargetY = focus.y;
+    } else if (name === 'ZoomCamera' && value && typeof value === 'object') {
+      const v = value as { zoom?: number; mode?: string };
+      if (typeof v.zoom === 'number' && v.zoom > 0.1) {
+        const rawZoom = v.mode === 'direct' ? v.zoom : this.stageDefaultZoom * v.zoom;
+        this.camBaseZoom = Math.min(2.0, Math.max(0.38, rawZoom));
+      }
+    } else if (name === 'SetCameraBop' && value && typeof value === 'object') {
+      const v = value as { intensity?: number; rate?: number };
+      if (typeof v.intensity === 'number') this.camBopIntensity = v.intensity;
+      if (typeof v.rate === 'number' && v.rate > 0) this.camBopRate = v.rate;
+    } else if (name === 'SetHealthIcon' && value && typeof value === 'object') {
+      const v = value as { char?: number; id?: string };
+      if (v.char === 1 && v.id) {
+        loadGameplayIcon(v.id, undefined, v.id).then((img) => {
+          if (img) this.assets.oppIconImg = img;
+        });
+      }
+    } else if (name === 'sserafimShow' && value && typeof value === 'object') {
+      const arr = (value as { visible?: boolean[] }).visible;
+      if (Array.isArray(arr)) {
+        this.sserafimVisible = [
+          Boolean(arr[0]),
+          Boolean(arr[1]),
+          Boolean(arr[2]),
+          Boolean(arr[3]),
+          Boolean(arr[4]),
+          true,
+        ];
+      }
+    } else if (name === 'sserafimSing' && value && typeof value === 'object') {
+      const arr = (value as { singing?: boolean[] }).singing;
+      if (Array.isArray(arr)) {
+        this.sserafimSinging = arr.map(Boolean);
+      }
+    } else if (name === 'sserafimDark' && value && typeof value === 'object') {
+      const amt = (value as { amount?: number }).amount;
+      if (typeof amt === 'number') this.sserafimDarkAmt = Math.max(0, Math.min(0.95, amt));
+    } else if (name === 'sserafimCover' && value && typeof value === 'object') {
+      this.sserafimCoverVisible = Boolean((value as { visible?: boolean }).visible);
+    } else if (name === 'sserafimFlash') {
+      this.sserafimFlashAlpha = 0.9;
+    } else if (name === 'sserafimLights' && value && typeof value === 'object') {
+      this.sserafimLightsAlpha = Number((value as { amount?: number }).amount) || 0.85;
+    } else if (name === 'sserafimPulseLights' && value && typeof value === 'object') {
+      this.sserafimPulseActive = Boolean((value as { enabled?: boolean }).enabled);
+      this.sserafimLightsAlpha = this.sserafimPulseActive ? 0.85 : 0;
+    } else if (name === 'sserafimKick' && value && typeof value === 'object') {
+      const isFinal = Boolean((value as { final?: boolean }).final);
+      this.yunjinChar.specialAnimUntilMs = 950;
+      this.triggerCharacterAnim(this.yunjinChar, isFinal ? 'kick2' : 'kick1', 900);
+    } else if (name === 'PlayAnimation' && value && typeof value === 'object') {
+      const v = value as { anim?: string; target?: string };
+      if (v.target === 'bf' && v.anim) {
+        this.triggerCharacterAnim(this.bfChar, v.anim, 550);
+      } else if ((v.target === 'dad' || v.target === 'opponent') && v.anim) {
+        this.triggerCharacterAnim(this.oppChar, v.anim, 550);
+      } else if (v.target === 'gf' && v.anim) {
+        this.triggerCharacterAnim(this.gfChar, v.anim, 550);
+      }
+    } else if (name === 'AddCameraZoom') {
+      const v = (value && typeof value === 'object' ? value : {}) as { cam?: number; hud?: number };
+      this.camZoom += v.cam ?? 0.04;
+      this.hudZoom += v.hud ?? 0.05;
+    } else if (name === 'ScreenShake') {
+      const intensity = typeof value === 'number' ? value : (value as { intensity?: number })?.intensity ?? 0.35;
+      this.screenShakeTrauma = Math.max(this.screenShakeTrauma, Math.min(1, intensity));
+    } else if (name === 'SetModchart') {
+      const preset = typeof value === 'string' ? value : (value as { preset?: string })?.preset;
+      if (preset === 'none' || preset === 'wave' || preset === 'bounce' || preset === 'drunk') {
+        this.settings = { ...this.settings, modchartPreset: preset };
+      }
+    } else if (name === 'SetScrollSpeed' && this.chart) {
+      const speed = typeof value === 'number' ? value : (value as { speed?: number })?.speed;
+      if (typeof speed === 'number' && speed > 0.2) {
+        this.chart.scrollSpeed = speed;
+      }
+    }
+  }
+
+  private triggerCharacterAnim(char: CharacterRuntime, animName: string, holdMs: number): void {
+    char.holdTimerMs = holdMs;
+    this.playCharacterAnim(char, animName);
+  }
+
+  private playCharacterAnim(char: CharacterRuntime, animName: string): void {
+    char.animName = animName;
+    char.animElapsedMs = 0;
+  }
+
+  private updateCharacterRuntime(char: CharacterRuntime, dtMs: number): void {
+    char.animElapsedMs += dtMs;
+    if (char.holdTimerMs > 0) {
+      char.holdTimerMs = Math.max(0, char.holdTimerMs - dtMs);
+    }
+    if (char.specialAnimUntilMs > 0) {
+      char.specialAnimUntilMs = Math.max(0, char.specialAnimUntilMs - dtMs);
+    }
+  }
+
+  public pressLane(laneIdx: number, source: 'touch' | 'keyboard' = 'touch'): void {
+    if (laneIdx < 0 || laneIdx >= this.activeKeyCount) return;
+    this.audio.ensureContext();
+    if (source === 'touch') this.touchHeldDirs[laneIdx] = true;
+    else this.keyboardHeldDirs[laneIdx] = true;
+    this.heldDirs[laneIdx] = this.touchHeldDirs[laneIdx] || this.keyboardHeldDirs[laneIdx];
+    this.handleLanePress(laneIdx);
+  }
+
+  public releaseLane(laneIdx: number, source: 'touch' | 'keyboard' = 'touch'): void {
+    if (laneIdx < 0 || laneIdx >= this.activeKeyCount) return;
+    if (source === 'touch') this.touchHeldDirs[laneIdx] = false;
+    else this.keyboardHeldDirs[laneIdx] = false;
+    this.heldDirs[laneIdx] = this.touchHeldDirs[laneIdx] || this.keyboardHeldDirs[laneIdx];
+  }
+
+  public releaseAllInputs(): void {
+    this.keyboardHeldDirs.fill(false);
+    this.touchHeldDirs.fill(false);
+    this.heldDirs.fill(false);
+    this.canvasPointers.clear();
+  }
+
+  private handleLanePress(laneIdx: number): void {
+    if (this.gameState !== 'playing' || !this.chart) return;
+    this.heldDirs[laneIdx] = true;
+
+    const effectiveTimeMs = this.songTimeMs - this.settings.audioOffsetMs;
+    const dirs = MULTI_KEY_DIRECTIONS[this.activeKeyCount];
+    const dir = dirs[laneIdx] ?? ((laneIdx % 4) as NoteDirection);
+
+    let bestNote: ChartNote | null = null;
+    let bestAbsDiff = Infinity;
+
+    for (let i = 0; i < this.notes.length; i++) {
+      const n = this.notes[i];
+      if (!n.isPlayer || n.hit || n.missed || n.lane !== laneIdx) continue;
+      const diff = n.timeMs - effectiveTimeMs;
+      if (diff > SAFE_ZONE_OFFSET_MS) break;
+      const absDiff = Math.abs(diff);
+      if (absDiff <= SAFE_ZONE_OFFSET_MS && absDiff < bestAbsDiff) {
+        bestAbsDiff = absDiff;
+        bestNote = n;
+      }
+    }
+
+    if (bestNote) {
+      this.registerPlayerHit(bestNote, bestAbsDiff);
+    } else if (!this.settings.ghostTapping && this.songStarted) {
+      this.registerMiss(dir);
+    }
+  }
+
+  private registerPlayerHit(note: ChartNote, absDiffMs: number): void {
+    note.hit = true;
+    const localLane = Math.max(0, Math.min(this.activeKeyCount - 1, note.lane));
+    const playerActor = this.settings.playAsOpponent ? this.oppChar : this.bfChar;
+
+    // Hurt / Mine / Blue Bone note penalty (Leather / P-Slice / Indie Cross mechanic)
+    if (this.isMineKind(note.kind)) {
+      this.stats.misses++;
+      this.stats.combo = 0;
+      this.stats.score -= 250;
+      this.stats.health = clampHealth(this.stats.health - 0.35);
+      this.stats.accuracy = computeAccuracy(this.stats);
+      this.stats.rank = computeRank(this.stats.accuracy, this.stats.misses);
+      this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.45);
+      this.audio.duckPlayerVocals(550);
+      this.audio.playSfx('miss1', 0.65);
+      this.triggerCharacterAnim(playerActor, MISS_ANIMS[note.direction], 460);
+      this.onStatsUpdate({ ...this.stats });
+      return;
+    }
+
+    // Indie Cross Ink note splatter (still scores, splatters ink on HUD)
+    if (note.kind === 'ink') {
+      this.inkOverlayAlpha = Math.min(0.88, this.inkOverlayAlpha + 0.35);
+    }
+
+    const outcome = judgeNoteTiming(absDiffMs);
+    this.audio.restorePlayerVocals();
+
+    if (outcome.rating === 'sick') this.stats.sick++;
+    else if (outcome.rating === 'good') this.stats.good++;
+    else if (outcome.rating === 'bad') this.stats.bad++;
+    else if (outcome.rating === 'shit') this.stats.shit++;
+
+    if (outcome.breaksCombo) {
+      this.stats.combo = 0;
+    } else {
+      this.stats.combo++;
+      if (this.stats.combo > this.stats.maxCombo) {
+        this.stats.maxCombo = this.stats.combo;
+      }
+    }
+
+    const isHeal = note.kind === 'heal' || note.kind === 'parry';
+    this.stats.score += outcome.scoreDelta + (isHeal ? 175 : 0);
+    this.stats.health = clampHealth(this.stats.health + outcome.healthDelta + (isHeal ? 0.18 : 0));
+    this.stats.accuracy = computeAccuracy(this.stats);
+    this.stats.rank = computeRank(this.stats.accuracy, this.stats.misses);
+
+    this.playerConfirmTimers[localLane] = 160;
+    if (note.kind === 'hey') {
+      this.triggerCharacterAnim(playerActor, 'hey', 550);
+    } else if (note.kind === 'dodge') {
+      this.triggerCharacterAnim(playerActor, 'dodge', 480);
+    } else if (note.kind === 'gf') {
+      this.triggerCharacterAnim(this.gfChar, SING_ANIMS[note.direction], 460);
+      this.triggerCharacterAnim(playerActor, SING_ANIMS[note.direction], 460);
+    } else if (note.kind === 'weekend-1-cockgun') {
+      this.triggerCharacterAnim(playerActor, 'cock', 480);
+    } else if (note.kind === 'weekend-1-firegun' || note.kind === 'spraycan') {
+      this.triggerCharacterAnim(playerActor, 'shoot', 540);
+      if (this.spraycan.active && this.spraycan.state === 'flying') {
+        this.spraycan.state = 'shot';
+        this.spraycan.elapsedMs = 0;
+        this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.25);
+      }
+    } else if (note.kind === 'alt') {
+      const altName = `${SING_ANIMS[note.direction]}-alt`;
+      const gfHasAlt = this.gfChar.loaded?.config.animations.some((a) => a.name === altName);
+      const plrHasAlt = playerActor.loaded?.config.animations.some((a) => a.name === altName);
+      if (gfHasAlt && !plrHasAlt) {
+        this.triggerCharacterAnim(this.gfChar, altName, 460);
+      } else {
+        this.triggerCharacterAnim(playerActor, plrHasAlt ? altName : SING_ANIMS[note.direction], 460);
+      }
+    } else if (note.kind === 'sakura-joint' || note.kind === 'sakura-bf1' || note.kind === 'sakura-bf2') {
+      const suffix = note.kind.replace('sakura-', '');
+      const variant = `${SING_ANIMS[note.direction]}-${suffix}`;
+      const hasVariant = playerActor.loaded?.config.animations.some((a) => a.name === variant);
+      this.triggerCharacterAnim(playerActor, hasVariant ? variant : SING_ANIMS[note.direction], 460);
+    } else if (note.kind && (note.kind.startsWith('weekend-1-') || note.kind === 'fight')) {
+      const fightAnim = this.resolveFightAnimation(note.kind, 'player') || SING_ANIMS[note.direction];
+      this.triggerCharacterAnim(playerActor, fightAnim, 480);
+    } else if (this.stage?.id === 'sserafim') {
+      const anim = SING_ANIMS[note.direction];
+      this.triggerCharacterAnim(playerActor, anim, 460);
+      if (this.sserafimSinging[4]) this.triggerCharacterAnim(this.bfChar, anim, 460);
+      if (this.sserafimSinging[5]) this.triggerCharacterAnim(this.gfChar, anim, 460);
+    } else {
+      this.triggerCharacterAnim(playerActor, SING_ANIMS[note.direction], 460);
+    }
+
+    if (note.sustainLengthMs > 0) {
+      note.holding = true;
+    }
+
+    if (outcome.splash && this.settings.noteSplashes) {
+      this.spawnSplash(localLane, note.direction);
+    }
+    this.spawnPopup(outcome.rating, this.stats.combo);
+    this.onStatsUpdate({ ...this.stats });
+  }
+
+  private registerMiss(dir: NoteDirection): void {
+    this.stats.misses++;
+    this.stats.combo = 0;
+    this.stats.score -= 10;
+    this.stats.health = clampHealth(this.stats.health - 0.095);
+    this.stats.accuracy = computeAccuracy(this.stats);
+    this.stats.rank = computeRank(this.stats.accuracy, this.stats.misses);
+
+    this.audio.duckPlayerVocals(450);
+    const missKey = `miss${1 + (Math.floor(Math.random() * 3) % 3)}`;
+    this.audio.playSfx(missKey, 0.35);
+    const playerActor = this.settings.playAsOpponent ? this.oppChar : this.bfChar;
+    this.triggerCharacterAnim(playerActor, MISS_ANIMS[dir], 420);
+    this.onStatsUpdate({ ...this.stats });
+  }
+
+  private getModchartOffset(laneIdx: number, isPlayer: boolean, effectiveTimeMs: number): { dx: number; dy: number } {
+    const preset = this.settings.modchartPreset;
+    if (!preset || preset === 'none') return { dx: 0, dy: 0 };
+    const phase = effectiveTimeMs * 0.0055 + laneIdx * 0.75 + (isPlayer ? 0 : Math.PI);
+    if (preset === 'wave') {
+      return { dx: 0, dy: Math.sin(phase) * 18 };
+    }
+    if (preset === 'bounce') {
+      return { dx: Math.cos(phase * 0.5) * 8, dy: -Math.abs(Math.sin(phase * 1.1)) * 22 };
+    }
+    return {
+      dx: Math.sin(phase * 0.9) * 16,
+      dy: Math.cos(phase * 1.15) * 14,
+    };
+  }
+
+  private getPlayerLaneCenterX(laneIdx: number): number {
+    const metrics = getStrumlineMetrics(this.activeKeyCount, VIRTUAL_WIDTH, this.settings.middlescroll);
+    return metrics.playerBaseX + laneIdx * metrics.spacing;
+  }
+
+  private getOpponentLaneCenterX(laneIdx: number): number {
+    const metrics = getStrumlineMetrics(this.activeKeyCount, VIRTUAL_WIDTH, this.settings.middlescroll);
+    return metrics.opponentBaseX + laneIdx * metrics.spacing;
+  }
+
+  private getReceptorY(): number {
+    return this.settings.downscroll ? VIRTUAL_HEIGHT - 115 : 105;
+  }
+
+  private spawnSplash(laneIdx: number, dir: NoteDirection): void {
+    const slot = this.splashPool[this.splashCursor];
+    this.splashCursor = (this.splashCursor + 1) % this.splashPool.length;
+    const mod = this.getModchartOffset(laneIdx, true, this.songTimeMs - this.settings.audioOffsetMs);
+    slot.active = true;
+    slot.dir = dir;
+    slot.elapsedMs = 0;
+    slot.x = this.getPlayerLaneCenterX(laneIdx) + mod.dx;
+    slot.y = this.getReceptorY() + mod.dy;
+  }
+
+  private spawnPopup(rating: JudgementRating, combo: number): void {
+    const slot = this.popupPool[this.popupCursor];
+    this.popupCursor = (this.popupCursor + 1) % this.popupPool.length;
+    slot.active = true;
+    slot.rating = rating;
+    slot.combo = combo;
+    slot.x = VIRTUAL_WIDTH * 0.5 - 60 + (Math.random() - 0.5) * 24;
+    slot.y = VIRTUAL_HEIGHT * 0.44;
+    slot.vy = -210 - Math.random() * 40;
+    slot.vx = (Math.random() - 0.5) * 30;
+    slot.elapsedMs = 0;
+  }
+
+  private render(): void {
+    const targetW = VIRTUAL_WIDTH;
+    const targetH = VIRTUAL_HEIGHT;
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = '#0e0b16';
+    ctx.fillRect(0, 0, targetW, targetH);
+
+    ctx.beginPath();
+    ctx.rect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+    ctx.clip();
+
+    this.renderWorld(ctx);
+    this.renderHud(ctx);
+
+    ctx.restore();
+  }
+
+  private renderWorld(ctx: CanvasRenderingContext2D): void {
+    const shakeAmt = this.screenShakeTrauma * this.screenShakeTrauma * 14;
+    const shakeX = shakeAmt > 0.1 ? (Math.random() - 0.5) * 2 * shakeAmt : 0;
+    const shakeY = shakeAmt > 0.1 ? (Math.random() - 0.5) * 2 * shakeAmt : 0;
+
+    const bgGrad = ctx.createLinearGradient(0, 0, 0, VIRTUAL_HEIGHT);
+    bgGrad.addColorStop(0, '#161028');
+    bgGrad.addColorStop(1, '#0c0814');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+
+    if (!this.stage) return;
+
+    const camZ = this.camZoom;
+    const camLeft = this.camX - VIRTUAL_WIDTH / (2 * camZ) + shakeX;
+    const camTop = this.camY - VIRTUAL_HEIGHT / (2 * camZ) + shakeY;
+    const camScrollX = (this.camX + shakeX) - VIRTUAL_WIDTH * 0.5;
+    const camScrollY = (this.camY + shakeY) - VIRTUAL_HEIGHT * 0.5;
+
+    type DrawItem = { zIndex: number; draw: () => void };
+    const queue: DrawItem[] = [];
+
+    for (const prop of this.stage.config.props || []) {
+      if (this.stage.id === 'sserafim') {
+        if (prop.name.endsWith('Cutscene')) continue;
+        if (prop.name === 'solidCover' && !this.sserafimCoverVisible) continue;
+        if (prop.name === 'fucker' && this.sserafimDarkAmt <= 0.1 && this.sserafimLightsAlpha <= 0.1) continue;
+        if (
+          (prop.name === 'truckLight1' ||
+            prop.name === 'truckLight2' ||
+            prop.name === 'backLightColor' ||
+            prop.name === 'backLightWhite') &&
+          this.sserafimLightsAlpha <= 0.01
+        ) {
+          continue;
+        }
+      } else if (prop.alpha === 0) {
+        continue;
+      }
+
+      if (this.stage.id === 'babsBackyard') {
+        if (prop.name === 'tiara' && !this.tiaraVisible) continue;
+        if (prop.name === 'spoon' && !this.spoonVisible) continue;
+      }
+
+      // Spooky Mansion Erect swaps dark/light layers during lightning!
+      if (this.stage.id === 'spookyMansionErect') {
+        if ((prop.name === 'bgLight' || prop.name === 'stairsLight') && this.lightningFlashAlpha <= 0.05) {
+          continue;
+        }
+      }
+
+      const z = prop.zIndex ?? 0;
+      queue.push({
+        zIndex: z,
+        draw: () => {
+          const sx = prop.scroll?.[0] ?? 1;
+          const sy = prop.scroll?.[1] ?? 1;
+          let px = prop.position[0];
+          if (prop.name === 'train' && this.trainMoving) px += this.trainX - 2000;
+          if (prop.name === 'fastCar' && this.fastCarActive) px = this.fastCarX;
+          const py = prop.position[1];
+          const scX = prop.scale?.[0] ?? 1;
+          const scY = prop.scale?.[1] ?? 1;
+
+          ctx.save();
+          if (prop.alpha !== undefined && prop.alpha < 1) {
+            ctx.globalAlpha = prop.alpha;
+          }
+          if (this.stage?.id === 'sserafim') {
+            if (prop.name === 'solidCover') {
+              ctx.globalAlpha = 1;
+            } else if (prop.name === 'fucker') {
+              ctx.globalAlpha = Math.min(1, Math.max(this.sserafimDarkAmt, this.sserafimLightsAlpha));
+            } else if (
+              prop.name === 'truckLight1' ||
+              prop.name === 'truckLight2' ||
+              prop.name === 'backLightColor' ||
+              prop.name === 'backLightWhite'
+            ) {
+              ctx.globalAlpha = Math.min(1, this.sserafimLightsAlpha);
+            }
+          }
+          if (
+            this.stage?.id === 'spookyMansionErect' &&
+            (prop.name === 'bgLight' || prop.name === 'stairsLight')
+          ) {
+            ctx.globalAlpha = Math.min(1, this.lightningFlashAlpha * 1.4);
+          }
+
+          if (prop.assetPath.startsWith('#')) {
+            ctx.fillStyle = prop.assetPath;
+            if (sx === 0 && sy === 0) {
+              ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            } else {
+              ctx.translate(VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5);
+              ctx.scale(camZ, camZ);
+              ctx.translate(
+                px - camScrollX * sx - VIRTUAL_WIDTH * 0.5,
+                py - camScrollY * sy - VIRTUAL_HEIGHT * 0.5
+              );
+              ctx.scale(scX, scY);
+              ctx.fillRect(0, 0, 1, 1);
+            }
+            ctx.restore();
+            return;
+          }
+
+          ctx.translate(VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5);
+          ctx.scale(camZ, camZ);
+          ctx.translate(
+            px - camScrollX * sx - VIRTUAL_WIDTH * 0.5,
+            py - camScrollY * sy - VIRTUAL_HEIGHT * 0.5
+          );
+          ctx.scale(scX, scY);
+          if (prop.isPixel) ctx.imageSmoothingEnabled = false;
+
+          // Nightmare Run Dark Hallway & Stairs override
+          if (this.stage?.id === 'bendyChase' && prop.name === 'hallway') {
+            if (this.nmStairsMode) {
+              ctx.restore();
+              return;
+            }
+            if (this.nmDarkMode) {
+              const darkHall = this.stage.extraAtlases?.get('hallwayDark');
+              if (darkHall) {
+                const darkFrames = getFramesByPrefix(darkHall.frames, 'RunLol Hallway instance 1');
+                if (darkFrames.length > 0) {
+                  const fIdx = Math.floor((Math.max(0, this.songTimeMs) / 1000) * 65) % darkFrames.length;
+                  const df = { ...darkFrames[fIdx], frameX: 0, frameWidth: darkFrames[fIdx].width };
+                  drawSparrowFrame(ctx, darkHall.image, df, 0, 0, 1.15, 1, 'top-left', darkHall.sheetScale);
+                  ctx.restore();
+                  return;
+                }
+              }
+            }
+          }
+
+          const atlas = this.stage?.animateProps.get(prop.name);
+          if (atlas) {
+            const wantThunder = prop.name === 'halloweenBG' && this.lightningAnimRemainingMs > 0;
+            const clip =
+              (wantThunder && atlas.clips.get('thunder')) ||
+              atlas.clips.get('static') ||
+              atlas.clips.get('idle') ||
+              [...atlas.clips.values()][0];
+            let fIdx = clip ? clip.startFrame : 0;
+            if (clip && clip.duration > 1 && wantThunder) {
+              const prog = Math.min(0.99, (680 - this.lightningAnimRemainingMs) / 680);
+              fIdx = clip.startFrame + Math.floor(prog * clip.duration);
+            }
+            drawAnimateAtlasFrame(ctx, atlas, fIdx);
+          } else {
+            const sparrowProp = this.stage?.sparrowProps.get(prop.name);
+            if (sparrowProp && prop.animations && prop.animations.length > 0) {
+              let anim = prop.animations[0];
+              const dancerAnimName = selectDancerPropAnimName(
+                prop.animations,
+                this.lastBeat,
+                this.chart?.songId
+              );
+              if (dancerAnimName) {
+                anim = prop.animations.find((a) => a.name === dancerAnimName) || anim;
+              } else if (this.stage?.id === 'babsBackyard' && prop.name === 'tiara') {
+                anim = prop.animations.find((a) => a.name === this.tiaraAnim) || anim;
+              } else if (this.stage?.id === 'babsBackyard' && prop.name === 'spoon') {
+                anim = prop.animations.find((a) => a.name === this.spoonAnim) || anim;
+              }
+
+              let prefix = anim.prefix;
+              if (this.stage?.id === 'bendyChase' && prop.name === 'hallway') {
+                prefix = `Loop0${this.nmHallwayLoopIdx + 1} instance 1`;
+              }
+
+              const frames = pickStagePropFrames(sparrowProp.frames, prefix, anim.frameIndices);
+              if (frames.length > 0) {
+                const fps = anim.frameRate || 24;
+                let fIdx = 0;
+                if (dancerAnimName) {
+                  const cond = evaluateConductor(
+                    Math.max(0, this.songTimeMs),
+                    this.chart?.timeChanges || [],
+                    this.chart?.bpm || 120
+                  );
+                  const beatElapsedMs = cond.beatProgress * cond.crochetMs;
+                  fIdx = Math.min(frames.length - 1, Math.floor((beatElapsedMs / 1000) * fps));
+                } else if (this.stage?.id === 'babsBackyard' && prop.name === 'tiara') {
+                  const raw = Math.floor((Math.max(0, this.tiaraAnimElapsedMs) / 1000) * fps);
+                  fIdx = anim.looped ? raw % frames.length : Math.min(frames.length - 1, raw);
+                } else if (this.stage?.id === 'babsBackyard' && prop.name === 'spoon') {
+                  const raw = Math.floor((Math.max(0, this.spoonAnimElapsedMs) / 1000) * fps);
+                  fIdx = anim.looped ? raw % frames.length : Math.min(frames.length - 1, raw);
+                } else if (this.stage?.id === 'babsBackyard' && prop.name === 'sweetiebelle') {
+                  const beatMs = (60 / (this.chart?.bpm || 120)) * 1000;
+                  const phaseMs = Math.max(0, this.songTimeMs) % Math.max(200, beatMs);
+                  fIdx = Math.min(frames.length - 1, Math.floor((phaseMs / 1000) * fps));
+                } else if (anim.looped === false) {
+                  const beatMs = (60 / (this.chart?.bpm || 120)) * 1000;
+                  const phaseMs = Math.max(0, this.songTimeMs) % Math.max(200, beatMs);
+                  fIdx = Math.min(frames.length - 1, Math.floor((phaseMs / 1000) * fps));
+                } else {
+                  fIdx = Math.floor((Math.max(0, this.songTimeMs) / 1000) * fps) % frames.length;
+                }
+
+                const frame = frames[fIdx];
+                if (this.stage?.id === 'bendyChase' && prop.name === 'hallway') {
+                  // Neutralize Fuck_the_hallway.xml frameX (-5505px) offset so the 6341px corridor stays centered & scrolls smoothly
+                  const neutralFrame = { ...frame, frameX: 0, frameWidth: frame.width };
+                  const scrollX = -((this.nmScrollOffset * 0.75) % 2400);
+                  drawSparrowFrame(
+                    ctx,
+                    sparrowProp.image,
+                    neutralFrame,
+                    scrollX,
+                    0,
+                    1,
+                    1,
+                    'top-left',
+                    sparrowProp.sheetScale
+                  );
+                } else {
+                  if (prop.angle) {
+                    const fw = (frame.frameWidth || frame.width) * sparrowProp.sheetScale;
+                    const fh = (frame.frameHeight || frame.height) * sparrowProp.sheetScale;
+                    ctx.translate(fw * 0.5, fh * 0.5);
+                    ctx.rotate((prop.angle * Math.PI) / 180);
+                    ctx.translate(-fw * 0.5, -fh * 0.5);
+                  }
+                  drawSparrowFrame(
+                    ctx,
+                    sparrowProp.image,
+                    frame,
+                    0,
+                    0,
+                    1,
+                    1,
+                    'top-left',
+                    sparrowProp.sheetScale
+                  );
+                }
+              }
+            } else {
+              const scaledMap = (this.stage as unknown as {
+                scaled?: Map<string, { canvas: HTMLCanvasElement; origW: number; origH: number }>;
+              })?.scaled;
+              const scaledEntry = scaledMap?.get(prop.name);
+              if (scaledEntry) {
+                if (prop.name === 'lights') ctx.globalAlpha = this.phillyLightAlpha;
+                if (prop.angle) {
+                  ctx.translate(scaledEntry.origW * 0.5, scaledEntry.origH * 0.5);
+                  ctx.rotate((prop.angle * Math.PI) / 180);
+                  ctx.translate(-scaledEntry.origW * 0.5, -scaledEntry.origH * 0.5);
+                }
+                ctx.drawImage(scaledEntry.canvas, 0, 0, scaledEntry.origW, scaledEntry.origH);
+              } else {
+                const img = this.stage?.images.get(prop.name);
+                if (img) {
+                  if (prop.name === 'lights') {
+                    ctx.globalAlpha = this.phillyLightAlpha;
+                  }
+                  if (prop.angle) {
+                    ctx.translate(img.width * 0.5, img.height * 0.5);
+                    ctx.rotate((prop.angle * Math.PI) / 180);
+                    ctx.translate(-img.width * 0.5, -img.height * 0.5);
+                  }
+                  ctx.drawImage(img, 0, 0);
+                }
+              }
+            }
+          }
+          ctx.restore();
+        },
+      });
+    }
+
+    // Spaghetti (`sserafim`) ambient dark scrim behind spotlights
+    if (this.stage.id === 'sserafim' && this.sserafimDarkAmt > 0.01) {
+      queue.push({
+        zIndex: 25,
+        draw: () => {
+          ctx.save();
+          ctx.fillStyle = `rgba(0, 0, 0, ${this.sserafimDarkAmt.toFixed(3)})`;
+          ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          ctx.restore();
+        },
+      });
+    }
+
+    // Indie Cross Nightmare Run Diagonal Stairs & Scrolling Runner Floor
+    if (this.stage.id === 'bendyChase' && this.nmStairsMode) {
+      const stairsBg = this.stage.extraImages?.get('stairsBg');
+      const stairsImg = this.stage.extraImages?.get('stairs');
+      queue.push({
+        zIndex: 15,
+        draw: () => {
+          ctx.save();
+          ctx.translate(VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5);
+          ctx.rotate(-0.24);
+          if (stairsBg) {
+            const tileW = stairsBg.width || 1280;
+            const off = this.nmScrollOffset % tileW;
+            for (let x = -tileW * 2; x <= tileW * 2; x += tileW) {
+              ctx.drawImage(stairsBg, x - off, -VIRTUAL_HEIGHT * 0.85, tileW, VIRTUAL_HEIGHT * 1.7);
+            }
+          }
+          if (stairsImg) {
+            const tileW = stairsImg.width || 1280;
+            const off = (this.nmScrollOffset * 1.45) % tileW;
+            for (let x = -tileW * 2; x <= tileW * 2; x += tileW) {
+              ctx.drawImage(stairsImg, x - off, 120, tileW, stairsImg.height || 520);
+            }
+          }
+          ctx.restore();
+        },
+      });
+    }
+
+    // Indie Cross Sans Hall Battle UI & Dark Overlay
+    if (this.stage.id === 'sansHall' && this.sansBattleUI) {
+      const hallDark = this.stage.extraImages?.get('hallDark');
+      const battleBg = this.stage.extraImages?.get('battleBg');
+      const battleBox = this.stage.extraImages?.get('battleBox');
+      queue.push({
+        zIndex: 25,
+        draw: () => {
+          ctx.save();
+          if (hallDark) {
+            ctx.globalAlpha = 0.88;
+            ctx.drawImage(hallDark, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          } else {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+            ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          }
+          if (battleBg) {
+            ctx.globalAlpha = 0.92;
+            ctx.drawImage(battleBg, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          }
+          if (battleBox) {
+            const bw = Math.min(920, battleBox.width * 0.75);
+            const bh = Math.min(280, battleBox.height * 0.75);
+            ctx.globalAlpha = 0.95;
+            ctx.drawImage(battleBox, (VIRTUAL_WIDTH - bw) * 0.5, VIRTUAL_HEIGHT - bh - 120, bw, bh);
+          }
+          ctx.restore();
+        },
+      });
+    }
+
+    // Running Tankman soldiers on Stress / Tankman Battlefield
+    if (this.stage.tankmanKilledAtlas && this.runningTankmen.length > 0) {
+      const tankAtlas = this.stage.tankmanKilledAtlas;
+      const runFrames = getFramesByPrefix(tankAtlas.frames, 'tankman running');
+      if (runFrames.length > 0) {
+        queue.push({
+          zIndex: 250,
+          draw: () => {
+            for (const tm of this.runningTankmen) {
+              const sx = (tm.x - camLeft) * camZ;
+              const sy = (tm.y - camTop) * camZ;
+              const fIdx = Math.floor((tm.elapsedMs / 42) % runFrames.length);
+              ctx.save();
+              ctx.translate(sx, sy);
+              ctx.scale(camZ * (tm.flipX ? -1 : 1), camZ);
+              drawSparrowFrame(
+                ctx,
+                tankAtlas.image,
+                runFrames[fIdx],
+                0,
+                0,
+                1,
+                1,
+                'bottom-center',
+                tankAtlas.sheetScale
+              );
+              ctx.restore();
+            }
+          },
+        });
+      }
+    }
+
+    // Characters in stage order (including A-Bot speaker behind Nene!)
+    const chars = this.stage.config.characters;
+    if (this.gfChar.loaded?.abotAtlas) {
+      const abot = this.gfChar.loaded.abotAtlas;
+      queue.push({
+        zIndex: (chars.gf.zIndex ?? 100) - 1,
+        draw: () => {
+          const sx = (chars.gf.position[0] - camLeft) * camZ;
+          const sy = (chars.gf.position[1] - camTop) * camZ;
+          const clip = abot.clips.get('abotSystem') || [...abot.clips.values()][0];
+          if (!clip) return;
+          const fIdx =
+            clip.startFrame +
+            (Math.floor(Math.max(0, this.songTimeMs) / 42) % Math.max(1, clip.duration));
+          const anchorX = (abot.bounds.minX + abot.bounds.maxX) * 0.5;
+          const anchorY = abot.bounds.maxY;
+          ctx.save();
+          ctx.translate(sx, sy + 20 * camZ);
+          ctx.scale(camZ, camZ);
+          ctx.translate(-anchorX, -anchorY);
+          drawAnimateAtlasFrame(ctx, abot, fIdx);
+          ctx.restore();
+        },
+      });
+    }
+
+    const isTutorialSameGf =
+      Boolean(this.chart?.opponentId && this.chart.opponentId === this.chart.girlfriendId);
+
+    if (!isTutorialSameGf && this.chart?.girlfriendId !== 'none' && (this.stage.id !== 'sserafim' || this.sserafimVisible[5])) {
+      queue.push({
+        zIndex: chars.gf.zIndex ?? 100,
+        draw: () =>
+          this.drawWorldCharacter(
+            ctx,
+            this.gfChar,
+            chars.gf.position,
+            camLeft,
+            camTop,
+            camZ,
+            false,
+            chars.gf.scale,
+            chars.gf.scroll,
+            shakeX,
+            shakeY,
+            chars.gf.angle
+          ),
+      });
+    }
+
+    // Extra LE SSERAFIM cast members (Yunjin, Chaewon, Eunchae)
+    if (this.stage.id === 'sserafim') {
+      if (this.yunjinChar.loaded && this.sserafimVisible[0]) {
+        queue.push({
+          zIndex: 195,
+          draw: () =>
+            this.drawWorldCharacter(
+              ctx,
+              this.yunjinChar,
+              [-621, 154],
+              camLeft,
+              camTop,
+              camZ,
+              false,
+              1,
+              [0.97, 0.97],
+              shakeX,
+              shakeY
+            ),
+        });
+      }
+      if (this.chaewonChar.loaded && this.sserafimVisible[2]) {
+        queue.push({
+          zIndex: 295,
+          draw: () =>
+            this.drawWorldCharacter(
+              ctx,
+              this.chaewonChar,
+              [687, 98],
+              camLeft,
+              camTop,
+              camZ,
+              false,
+              1,
+              [0.95, 0.95],
+              shakeX,
+              shakeY
+            ),
+        });
+      }
+      if (this.eunchaeChar.loaded && this.sserafimVisible[3]) {
+        queue.push({
+          zIndex: 310,
+          draw: () =>
+            this.drawWorldCharacter(
+              ctx,
+              this.eunchaeChar,
+              [770, 675],
+              camLeft,
+              camTop,
+              camZ,
+              false,
+              1,
+              [0.98, 0.98],
+              shakeX,
+              shakeY
+            ),
+        });
+      }
+    }
+
+    const oppRenderSlot = isTutorialSameGf ? chars.gf : chars.dad;
+    if (this.stage.id !== 'sserafim' || this.sserafimVisible[1]) {
+      const oppRuntime: CharacterRuntime =
+        this.stage.id === 'bendyChase' && this.nmDarkMode && this.stage.extraChars?.get('bendyDark')
+          ? { ...this.oppChar, loaded: this.stage.extraChars.get('bendyDark')! }
+          : this.oppChar;
+      const chaseOppPos: [number, number] =
+        this.stage.id === 'bendyChase'
+          ? [
+              oppRenderSlot.position[0] + (1 - Math.min(1, this.visualHealth / 2)) * 165,
+              oppRenderSlot.position[1] + Math.sin(this.songTimeMs * 0.015) * 14,
+            ]
+          : oppRenderSlot.position;
+      queue.push({
+        zIndex: oppRenderSlot.zIndex ?? 200,
+        draw: () =>
+          this.drawWorldCharacter(
+            ctx,
+            oppRuntime,
+            chaseOppPos,
+            camLeft,
+            camTop,
+            camZ,
+            false,
+            oppRenderSlot.scale,
+            oppRenderSlot.scroll,
+            shakeX,
+            shakeY,
+            oppRenderSlot.angle
+          ),
+      });
+    }
+
+    if (this.stage.id !== 'sserafim' || this.sserafimVisible[4]) {
+      const bfRuntime: CharacterRuntime =
+        this.stage.id === 'bendyChase' && this.nmDarkMode && this.stage.extraChars?.get('bfDark')
+          ? { ...this.bfChar, loaded: this.stage.extraChars.get('bfDark')! }
+          : this.bfChar;
+      const chaseBfPos: [number, number] =
+        this.stage.id === 'bendyChase'
+          ? [
+              chars.bf.position[0] - (1 - Math.min(1, this.visualHealth / 2)) * 90,
+              chars.bf.position[1] + Math.sin(this.songTimeMs * 0.015 + 1.2) * 11,
+            ]
+          : chars.bf.position;
+      queue.push({
+        zIndex: chars.bf.zIndex ?? 300,
+        draw: () =>
+          this.drawWorldCharacter(
+            ctx,
+            bfRuntime,
+            chaseBfPos,
+            camLeft,
+            camTop,
+            camZ,
+            true,
+            chars.bf.scale,
+            chars.bf.scroll,
+            shakeX,
+            shakeY,
+            chars.bf.angle
+          ),
+      });
+    }
+
+    // Indie Cross Sans Gaster Blasters & Dodge Warning / Action
+    if (this.stage.id === 'sansHall') {
+      const blastersAtlas = this.stage.extraAtlases?.get('blasters');
+      if (blastersAtlas && this.sansBlasters.length > 0) {
+        const blasterFrames = getFramesByPrefix(blastersAtlas.frames, 'fefe instance 1');
+        if (blasterFrames.length > 0) {
+          queue.push({
+            zIndex: 820,
+            draw: () => {
+              for (const b of this.sansBlasters) {
+                const idx = Math.min(
+                  blasterFrames.length - 1,
+                  Math.floor((b.elapsedMs / 950) * blasterFrames.length)
+                );
+                const bx = b.side > 0 ? 1100 : 180;
+                ctx.save();
+                ctx.translate(bx, b.y);
+                ctx.scale(b.side > 0 ? -0.9 : 0.9, 0.9);
+                drawSparrowFrame(ctx, blastersAtlas.image, blasterFrames[idx], 0, 0, 1, 1, 'center', blastersAtlas.sheetScale);
+                ctx.restore();
+              }
+            },
+          });
+        }
+      }
+
+      const carDodgeAtlas = this.stage.extraAtlases?.get('cardodge');
+      if (carDodgeAtlas && (this.sansDodgeWindow?.active || this.sansDodgeAnimMs > 0)) {
+        const prefix = this.sansDodgeAnimMs > 0 ? 'Dodge instance 1' : 'Alarm instance 1';
+        const cdFrames = getFramesByPrefix(carDodgeAtlas.frames, prefix);
+        if (cdFrames.length > 0) {
+          queue.push({
+            zIndex: 860,
+            draw: () => {
+              const fIdx = Math.floor((performance.now() / 42) % cdFrames.length);
+              drawSparrowFrame(
+                ctx,
+                carDodgeAtlas.image,
+                cdFrames[fIdx],
+                VIRTUAL_WIDTH * 0.5,
+                VIRTUAL_HEIGHT * 0.44,
+                0.85,
+                0.85,
+                'center',
+                carDodgeAtlas.sheetScale
+              );
+            },
+          });
+        }
+      }
+    }
+
+    // Weekend 1 2hot Flying Spraycan
+    if (this.spraycan.active) {
+      queue.push({
+        zIndex: 750,
+        draw: () => {
+          const sx = (this.spraycan.x - camLeft) * camZ;
+          const sy = (this.spraycan.y - camTop) * camZ;
+          ctx.save();
+          ctx.translate(sx, sy);
+          ctx.scale(camZ, camZ);
+          ctx.rotate(this.spraycan.rot);
+          if (this.spraycan.state === 'flying') {
+            ctx.fillStyle = '#38bdf8';
+            ctx.strokeStyle = '#090710';
+            ctx.lineWidth = 4;
+            ctx.fillRect(-16, -28, 32, 56);
+            ctx.strokeRect(-16, -28, 32, 56);
+            ctx.fillStyle = '#ff2a6d';
+            ctx.fillRect(-10, -36, 20, 8);
+          } else {
+            const p = Math.min(1, this.spraycan.elapsedMs / 500);
+            ctx.globalAlpha = 1 - p;
+            ctx.fillStyle = this.spraycan.state === 'shot' ? '#38bdf8' : '#ff3b30';
+            ctx.beginPath();
+            ctx.arc(0, 0, 32 + p * 80, 0, Math.PI * 2);
+            ctx.fill();
+          }
+          ctx.restore();
+        },
+      });
+    }
+
+    queue.sort((a, b) => a.zIndex - b.zIndex);
+    for (const item of queue) item.draw();
+
+    if (this.gfDemonFlashMs > 0) {
+      ctx.fillStyle = 'rgba(180, 16, 48, 0.28)';
+      ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+    }
+
+    if (this.sserafimFlashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(255, 255, 255, ${this.sserafimFlashAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+    }
+
+    if (this.lightningFlashAlpha > 0.01) {
+      ctx.fillStyle = `rgba(235, 244, 255, ${this.lightningFlashAlpha.toFixed(3)})`;
+      ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+    }
+  }
+
+  private drawWorldCharacter(
+    ctx: CanvasRenderingContext2D,
+    runtime: CharacterRuntime,
+    pos: [number, number],
+    camLeft: number,
+    camTop: number,
+    camZ: number,
+    isPlayerSlot: boolean,
+    stageCharScale?: number,
+    stageCharScroll?: [number, number],
+    shakeX = 0,
+    shakeY = 0,
+    angleDeg?: number
+  ): void {
+    const loaded = runtime.loaded;
+    if (!loaded) return;
+
+    const animDef =
+      loaded.config.animations.find((a) => a.name === runtime.animName) ||
+      loaded.config.animations.find((a) => a.name === 'idle') ||
+      loaded.config.animations.find((a) => a.name === 'danceLeft') ||
+      loaded.config.animations[0];
+
+    const scrollX = stageCharScroll?.[0] ?? 1;
+    const scrollY = stageCharScroll?.[1] ?? 1;
+    const screenX = computeParallaxScreenCoord(pos[0], this.camX + shakeX, camZ, scrollX, VIRTUAL_WIDTH);
+    const screenY = computeParallaxScreenCoord(pos[1], this.camY + shakeY, camZ, scrollY, VIRTUAL_HEIGHT);
+
+    ctx.save();
+    ctx.translate(screenX, screenY);
+    ctx.scale(camZ, camZ);
+    if (loaded.config.isPixel) {
+      ctx.imageSmoothingEnabled = false;
+    }
+
+    const globalOffX = loaded.config.offsets?.[0] ?? 0;
+    const globalOffY = loaded.config.offsets?.[1] ?? 0;
+    ctx.translate(globalOffX, globalOffY);
+    if (angleDeg) {
+      ctx.translate(0, -90);
+      ctx.rotate((angleDeg * Math.PI) / 180);
+      ctx.translate(0, 90);
+    }
+
+    const charScale = (loaded.config.scale ?? 1) * (stageCharScale ?? 1);
+    const flip = shouldFlipCharacter(isPlayerSlot, loaded.config.flipX) ? -1 : 1;
+
+    if (loaded.type === 'animateatlas' && loaded.animateAtlas) {
+      const atlas = loaded.animateAtlas;
+      const prefix = animDef?.prefix || 'Idle';
+      const clip = atlas.clips.get(prefix) || [...atlas.clips.values()][0];
+      if (clip) {
+        const fps = animDef?.frameRate || atlas.frameRate || 24;
+        const rawFrame = Math.floor((runtime.animElapsedMs / 1000) * fps);
+        let localIdx = rawFrame;
+        if (animDef?.frameIndices && animDef.frameIndices.length > 0) {
+          const i = animDef.looped
+            ? rawFrame % animDef.frameIndices.length
+            : Math.min(rawFrame, animDef.frameIndices.length - 1);
+          localIdx = animDef.frameIndices[i];
+        } else {
+          localIdx = animDef?.looped
+            ? rawFrame % Math.max(1, clip.duration)
+            : Math.min(rawFrame, Math.max(0, clip.duration - 1));
+        }
+
+        const anchorX = (atlas.bounds.minX + atlas.bounds.maxX) * 0.5;
+        const anchorY = atlas.bounds.maxY;
+        const ox = animDef?.offsets?.[0] ?? 0;
+        const oy = animDef?.offsets?.[1] ?? 0;
+
+        ctx.translate(-ox * flip, -oy);
+        ctx.scale(flip * charScale, charScale);
+        ctx.translate(-anchorX, -anchorY);
+        drawAnimateAtlasFrame(ctx, atlas, clip.startFrame + localIdx);
+      }
+    } else if (loaded.type === 'sparrow' && loaded.sparrowAtlas) {
+      let slice = loaded.sparrowAtlas;
+      if (animDef?.assetPath && slice.extraAtlases?.has(animDef.assetPath)) {
+        slice = slice.extraAtlases.get(animDef.assetPath)!;
+      }
+      const prefix = animDef?.prefix || '';
+      const frames = getFramesByPrefix(slice.frames, prefix, animDef?.frameIndices);
+      if (frames.length > 0) {
+        const fps = animDef?.frameRate || 24;
+        const rawFrame = Math.floor((runtime.animElapsedMs / 1000) * fps);
+        const idx = animDef?.looped
+          ? rawFrame % frames.length
+          : Math.min(rawFrame, frames.length - 1);
+        const frame = frames[idx];
+        const ox = animDef?.offsets?.[0] ?? 0;
+        const oy = animDef?.offsets?.[1] ?? 0;
+
+        let baseFrameSize: { w: number; h: number } | undefined;
+        if (loaded.config.isPsych) {
+          const idleAnim =
+            loaded.config.animations.find((a) => a.name === 'idle') ||
+            loaded.config.animations.find((a) => a.name === 'danceLeft') ||
+            loaded.config.animations[0];
+          if (idleAnim) {
+            const idleFrames = getFramesByPrefix(loaded.sparrowAtlas.frames, idleAnim.prefix);
+            const f0 = idleFrames[0];
+            if (f0) {
+              baseFrameSize = {
+                w: (f0.frameWidth || f0.width) * loaded.sparrowAtlas.sheetScale,
+                h: (f0.frameHeight || f0.height) * loaded.sparrowAtlas.sheetScale,
+              };
+            }
+          }
+        }
+
+        ctx.translate(-ox, -oy);
+        drawSparrowFrame(
+          ctx,
+          slice.image,
+          frame,
+          0,
+          0,
+          flip * charScale,
+          charScale,
+          'bottom-center',
+          slice.sheetScale,
+          baseFrameSize
+        );
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private drawDiamondSprite(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    size: number,
+    mode: 'static' | 'press' | 'confirm' | 'note'
+  ): void {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(Math.PI / 4);
+    const half = size * 0.5;
+    if (mode === 'static') {
+      ctx.strokeStyle = 'rgba(203, 213, 225, 0.72)';
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.35)';
+      ctx.lineWidth = 4;
+      ctx.fillRect(-half, -half, size, size);
+      ctx.strokeRect(-half, -half, size, size);
+    } else if (mode === 'press') {
+      ctx.strokeStyle = '#fde047';
+      ctx.fillStyle = 'rgba(250, 204, 21, 0.35)';
+      ctx.lineWidth = 4;
+      ctx.fillRect(-half * 0.9, -half * 0.9, size * 0.9, size * 0.9);
+      ctx.strokeRect(-half * 0.9, -half * 0.9, size * 0.9, size * 0.9);
+    } else if (mode === 'confirm') {
+      ctx.shadowColor = '#facc15';
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = '#fef08a';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4;
+      ctx.fillRect(-half * 1.12, -half * 1.12, size * 1.12, size * 1.12);
+      ctx.strokeRect(-half * 1.12, -half * 1.12, size * 1.12, size * 1.12);
+    } else {
+      const grad = ctx.createLinearGradient(-half, -half, half, half);
+      grad.addColorStop(0, '#fef08a');
+      grad.addColorStop(0.5, '#f59e0b');
+      grad.addColorStop(1, '#d97706');
+      ctx.fillStyle = grad;
+      ctx.strokeStyle = '#1e1b4b';
+      ctx.lineWidth = 4;
+      ctx.fillRect(-half, -half, size, size);
+      ctx.strokeRect(-half, -half, size, size);
+      ctx.fillStyle = 'rgba(255,255,255,0.65)';
+      ctx.fillRect(-half * 0.45, -half * 0.45, size * 0.45, size * 0.45);
+    }
+    ctx.restore();
+  }
+
+  private renderHud(ctx: CanvasRenderingContext2D): void {
+    ctx.save();
+    ctx.translate(VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5);
+    ctx.scale(this.hudZoom, this.hudZoom);
+    ctx.translate(-VIRTUAL_WIDTH * 0.5, -VIRTUAL_HEIGHT * 0.5);
+
+    const receptorY = this.getReceptorY();
+    const notesAtlas = this.assets.notesAtlas;
+    const effectiveTimeMs = this.songTimeMs - this.settings.audioOffsetMs;
+    const metrics = getStrumlineMetrics(this.activeKeyCount, VIRTUAL_WIDTH, this.settings.middlescroll);
+    const noteScale = metrics.noteScale;
+    const dirs = MULTI_KEY_DIRECTIONS[this.activeKeyCount];
+    const laneSpecs = getKeyLaneSpecs(this.activeKeyCount, this.settings.keybindPreset);
+    const diamondSize = 74 * noteScale;
+
+    // 1. Draw Receptors (Opponent + Player) for 4K / 6K / 7K / 9K
+    if (notesAtlas) {
+      if (!this.settings.middlescroll) {
+        for (let laneIdx = 0; laneIdx < this.activeKeyCount; laneIdx++) {
+          const dir = dirs[laneIdx];
+          const isDiamond = Boolean(laneSpecs[laneIdx]?.isCenterDiamond);
+          const mod = this.getModchartOffset(laneIdx, false, effectiveTimeMs);
+          const x = this.getOpponentLaneCenterX(laneIdx) + mod.dx;
+          const y = receptorY + mod.dy;
+          const timer = this.oppConfirmTimers[laneIdx];
+
+          if (isDiamond) {
+            ctx.save();
+            ctx.globalAlpha = 0.85;
+            this.drawDiamondSprite(ctx, x, y, diamondSize, timer > 0 ? 'confirm' : 'static');
+            ctx.restore();
+            continue;
+          }
+
+          const prefix = timer > 0 ? STRUM_CONFIRM_PREFIXES[dir] : STRUM_STATIC_PREFIXES[dir];
+          const frames = getFramesByPrefix(notesAtlas.frames, prefix);
+          const frame = frames[Math.min(frames.length - 1, Math.floor((160 - timer) / 35))] || frames[0];
+          if (frame) {
+            ctx.save();
+            ctx.globalAlpha = 0.85;
+            drawSparrowFrame(ctx, notesAtlas.image, frame, x, y, noteScale, noteScale, 'center');
+            ctx.restore();
+          }
+        }
+      }
+
+      for (let laneIdx = 0; laneIdx < this.activeKeyCount; laneIdx++) {
+        const dir = dirs[laneIdx];
+        const isDiamond = Boolean(laneSpecs[laneIdx]?.isCenterDiamond);
+        const mod = this.getModchartOffset(laneIdx, true, effectiveTimeMs);
+        const x = this.getPlayerLaneCenterX(laneIdx) + mod.dx;
+        const y = receptorY + mod.dy;
+        const confirmTimer = this.playerConfirmTimers[laneIdx];
+        const held = Boolean(this.heldDirs[laneIdx]);
+
+        if (isDiamond) {
+          this.drawDiamondSprite(
+            ctx,
+            x,
+            y,
+            diamondSize,
+            confirmTimer > 0 ? 'confirm' : held ? 'press' : 'static'
+          );
+          continue;
+        }
+
+        const prefix =
+          confirmTimer > 0
+            ? STRUM_CONFIRM_PREFIXES[dir]
+            : held
+              ? STRUM_PRESS_PREFIXES[dir]
+              : STRUM_STATIC_PREFIXES[dir];
+        const frames = getFramesByPrefix(notesAtlas.frames, prefix);
+        const frame = frames[0];
+        if (frame) {
+          drawSparrowFrame(ctx, notesAtlas.image, frame, x, y, noteScale, noteScale, 'center');
+        }
+      }
+    }
+
+    // 2. Draw Incoming Notes + Sustain Trails
+    const speed =
+      this.settings.scrollSpeedOverride > 0
+        ? this.settings.scrollSpeedOverride
+        : this.chart?.scrollSpeed || 1.6;
+    const pxPerMs = 0.45 * speed;
+    const scrollSign = this.settings.downscroll ? -1 : 1;
+
+    if (notesAtlas) {
+      for (let i = 0; i < this.notes.length; i++) {
+        const note = this.notes[i];
+        if (note.sustainCompleted) continue;
+        if (note.hit && note.sustainLengthMs <= 0) continue;
+        if (this.settings.middlescroll && !note.isPlayer) continue;
+
+        const localLane = note.isPlayer ? note.lane : Math.max(0, note.lane - this.activeKeyCount);
+        const isDiamond = Boolean(laneSpecs[localLane]?.isCenterDiamond);
+        const mod = this.getModchartOffset(localLane, note.isPlayer, effectiveTimeMs);
+        const baseReceptorY = receptorY + mod.dy;
+
+        const timeDiff = note.timeMs - effectiveTimeMs;
+        const headY = baseReceptorY + timeDiff * pxPerMs * scrollSign;
+        const tailDiff = note.timeMs + note.sustainLengthMs - effectiveTimeMs;
+        const tailY = baseReceptorY + tailDiff * pxPerMs * scrollSign;
+
+        const minY = Math.min(headY, tailY);
+        const maxY = Math.max(headY, tailY);
+        if (maxY < -140 || minY > VIRTUAL_HEIGHT + 140) continue;
+
+        const laneX =
+          (note.isPlayer
+            ? this.getPlayerLaneCenterX(localLane)
+            : this.getOpponentLaneCenterX(localLane)) + mod.dx;
+
+        // Draw Sustain Tail
+        if (note.sustainLengthMs > 0) {
+          const startY = note.holding ? baseReceptorY : headY;
+          const spanPx = Math.abs(tailY - startY);
+          if (isDiamond && spanPx > 6) {
+            ctx.save();
+            ctx.globalAlpha = note.missed ? 0.35 : 0.72;
+            ctx.fillStyle = '#f59e0b';
+            const top = Math.min(startY, tailY);
+            ctx.fillRect(laneX - 10 * noteScale, top, 20 * noteScale, spanPx);
+            ctx.restore();
+          } else {
+            const pieceFrames = getFramesByPrefix(notesAtlas.frames, HOLD_PIECE_PREFIXES[note.direction]);
+            const endFrames = getFramesByPrefix(notesAtlas.frames, HOLD_END_PREFIXES[note.direction]);
+            if (pieceFrames[0] && spanPx > 6) {
+              const pf = pieceFrames[0];
+              const pieceW = pf.width * noteScale;
+              const endH = endFrames[0] ? endFrames[0].height * noteScale : 28;
+              const bodyLen = Math.max(0, spanPx - endH * 0.5);
+
+              ctx.save();
+              ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 0.72 : 0.62;
+              const drawTop = this.settings.downscroll ? startY - bodyLen : startY;
+              if (bodyLen > 1) {
+                ctx.drawImage(
+                  notesAtlas.image,
+                  pf.x,
+                  pf.y,
+                  pf.width,
+                  pf.height,
+                  laneX - pieceW * 0.5,
+                  drawTop,
+                  pieceW,
+                  bodyLen
+                );
+              }
+              if (endFrames[0]) {
+                const ef = endFrames[0];
+                const ew = ef.width * noteScale;
+                const eh = ef.height * noteScale;
+                if (this.settings.downscroll) {
+                  ctx.save();
+                  ctx.translate(laneX, tailY + eh * 0.5);
+                  ctx.scale(1, -1);
+                  ctx.drawImage(notesAtlas.image, ef.x, ef.y, ef.width, ef.height, -ew * 0.5, -eh * 0.5, ew, eh);
+                  ctx.restore();
+                } else {
+                  ctx.drawImage(
+                    notesAtlas.image,
+                    ef.x,
+                    ef.y,
+                    ef.width,
+                    ef.height,
+                    laneX - ew * 0.5,
+                    tailY - eh * 0.5,
+                    ew,
+                    eh
+                  );
+                }
+              }
+              ctx.restore();
+            }
+          }
+        }
+
+        // Draw Note Head (Center Diamond + Custom Indie Cross / Weekend 1 / Psych note types)
+        if (!note.hit) {
+          ctx.save();
+          ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 1 : 0.88;
+          if (isDiamond) {
+            this.drawDiamondSprite(ctx, laneX, headY, diamondSize, 'note');
+          } else {
+            const noteFrames = getFramesByPrefix(notesAtlas.frames, NOTE_PREFIXES[note.direction]);
+            const nf = noteFrames[0];
+            if (nf) {
+              drawSparrowFrame(ctx, notesAtlas.image, nf, laneX, headY, noteScale, noteScale, 'center');
+            }
+          }
+
+          if (note.kind === 'hurt' || note.kind === 'mine') {
+            ctx.strokeStyle = '#ff2a6d';
+            ctx.fillStyle = 'rgba(18, 4, 10, 0.82)';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 34 * noteScale, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (note.kind === 'blue_bone') {
+            ctx.strokeStyle = '#38bdf8';
+            ctx.fillStyle = 'rgba(8, 35, 68, 0.85)';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 34 * noteScale, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (note.kind === 'orange_bone') {
+            ctx.strokeStyle = '#fb923c';
+            ctx.fillStyle = 'rgba(70, 25, 5, 0.72)';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 36 * noteScale, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (note.kind === 'ink') {
+            ctx.fillStyle = '#09090b';
+            ctx.strokeStyle = '#facc15';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 36 * noteScale, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else if (note.kind === 'parry' || note.kind === 'heal') {
+            ctx.strokeStyle = note.kind === 'parry' ? '#f472b6' : '#28d07d';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 38 * noteScale, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (note.kind === 'hey' || note.kind === 'dodge') {
+            ctx.strokeStyle = note.kind === 'dodge' ? '#eab308' : '#f9cf51';
+            ctx.lineWidth = 3.5;
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 38 * noteScale, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (note.kind === 'weekend-1-firegun' || note.kind === 'spraycan') {
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 38 * noteScale, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+
+        // Draw Hold Cover while holding sustain
+        if (note.holding && note.isPlayer) {
+          const hcInfo = HOLD_COVER_NAMES[note.direction];
+          const hcAtlas = this.assets.holdCovers[note.direction];
+          if (hcAtlas) {
+            const hcFrames = getFramesByPrefix(hcAtlas.frames, hcInfo.prefix);
+            if (hcFrames.length > 0) {
+              const fi = Math.floor((effectiveTimeMs / 40) % hcFrames.length);
+              drawSparrowFrame(ctx, hcAtlas.image, hcFrames[fi], laneX, baseReceptorY, noteScale * 1.06, noteScale * 1.06, 'center');
+            }
+          }
+        }
+      }
+    }
+
+    // 3. Draw Note Splashes
+    if (this.assets.splashesAtlas) {
+      const sa = this.assets.splashesAtlas;
+      const splashScale = noteScale * 1.2;
+      for (const s of this.splashPool) {
+        if (!s.active) continue;
+        const frames = getFramesByPrefix(sa.frames, SPLASH_PREFIXES[s.dir]);
+        if (frames.length === 0) continue;
+        const idx = Math.min(frames.length - 1, Math.floor((s.elapsedMs / 280) * frames.length));
+        ctx.save();
+        ctx.globalAlpha = 0.85;
+        drawSparrowFrame(ctx, sa.image, frames[idx], s.x, s.y, splashScale, splashScale, 'center');
+        ctx.restore();
+      }
+    }
+
+    // 4. Draw Judgement & Combo Popups
+    for (const p of this.popupPool) {
+      if (!p.active) continue;
+      const alpha = p.elapsedMs > 550 ? Math.max(0, 1 - (p.elapsedMs - 550) / 300) : 1;
+      const img =
+        p.rating === 'sick'
+          ? this.assets.judgementImgs.sick
+          : p.rating === 'good'
+            ? this.assets.judgementImgs.good
+            : p.rating === 'bad'
+              ? this.assets.judgementImgs.bad
+              : this.assets.judgementImgs.shit;
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (img) {
+        const w = img.width * 0.62;
+        const h = img.height * 0.62;
+        ctx.drawImage(img, p.x - w * 0.5, p.y - h * 0.5, w, h);
+      }
+      if (p.combo >= 3) {
+        const digits = String(p.combo).padStart(3, '0').split('');
+        let dx = p.x - (digits.length * 36) * 0.5;
+        const dy = p.y + 52;
+        for (const ch of digits) {
+          const dImg = this.assets.numImgs[Number(ch)];
+          if (dImg) {
+            const dw = dImg.width * 0.44;
+            const dh = dImg.height * 0.44;
+            ctx.drawImage(dImg, dx, dy, dw, dh);
+            dx += dw - 4;
+          }
+        }
+      }
+      ctx.restore();
+    }
+
+    // 5. Indie Cross Ink Overlay Splatter
+    if (this.inkOverlayAlpha > 0.01) {
+      ctx.save();
+      ctx.globalAlpha = this.inkOverlayAlpha;
+      ctx.fillStyle = '#070709';
+      const spots = [
+        [280, 180, 130],
+        [980, 210, 150],
+        [640, 360, 185],
+        [430, 520, 120],
+        [870, 500, 140],
+      ];
+      for (const [sx, sy, sr] of spots) {
+        ctx.beginPath();
+        ctx.arc(sx, sy, sr, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 6. Pulsing BOTPLAY Sprite Banner (uses real /fnf/botplay.png sprite!)
+    if (this.settings.botplay) {
+      const botAlpha = 0.25 + 0.75 * (0.5 + 0.5 * Math.sin(performance.now() * 0.005));
+      const botY = this.settings.downscroll ? VIRTUAL_HEIGHT - 220 : 210;
+      ctx.save();
+      ctx.globalAlpha = botAlpha;
+      const botImg = this.assets.botplayImg;
+      if (botImg && botImg.width > 0) {
+        const w = Math.min(260, botImg.width);
+        const h = w * (botImg.height / botImg.width);
+        ctx.drawImage(botImg, (VIRTUAL_WIDTH - w) * 0.5, botY - h * 0.5, w, h);
+      } else {
+        ctx.font = '900 32px Impact, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 7;
+        ctx.strokeStyle = '#090710';
+        ctx.strokeText('BOTPLAY', VIRTUAL_WIDTH * 0.5, botY);
+        ctx.fillStyle = '#ffffff';
+        ctx.fillText('BOTPLAY', VIRTUAL_WIDTH * 0.5, botY);
+      }
+      ctx.restore();
+    }
+
+    // 7. Draw Health Bar + Bopping Icons
+    this.renderHealthBar(ctx);
+
+    // 8. Draw Countdown Sprites
+    if (this.countdownActive && this.countdownStage >= 1 && this.countdownStage <= 3) {
+      const key = this.countdownStage === 1 ? 'ready' : this.countdownStage === 2 ? 'set' : 'go';
+      const img = this.assets.countdownImgs[key];
+      if (img && this.chart) {
+        const crochet = (60 / this.chart.bpm) * 1000;
+        const localMs = this.countdownElapsedMs - this.countdownStage * crochet;
+        const progress = Math.max(0, Math.min(1, localMs / crochet));
+        const alpha = 1 - progress * 0.9;
+        const sc = 0.72 + (1 - progress) * 0.08;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        const w = img.width * sc;
+        const h = img.height * sc;
+        ctx.drawImage(img, (VIRTUAL_WIDTH - w) * 0.5, (VIRTUAL_HEIGHT - h) * 0.5 - 20, w, h);
+        ctx.restore();
+      }
+    }
+
+    ctx.restore();
+  }
+
+  private renderHealthBar(ctx: CanvasRenderingContext2D): void {
+    const barY = this.settings.downscroll ? 62 : VIRTUAL_HEIGHT - 68;
+    const barW = 594;
+    const barH = 16;
+    const barX = (VIRTUAL_WIDTH - barW) * 0.5;
+
+    const healthNorm = Math.max(0, Math.min(1, this.visualHealth / 2));
+    const innerW = barW - 8;
+    const innerH = barH - 6;
+    const oppWidth = innerW * (1 - healthNorm);
+    const bfWidth = innerW * healthNorm;
+
+    const oppColor = this.chart?.opponentColor || this.catalogEntry?.opponentColor || '#af66ce';
+    const pid = (this.chart?.playerId || '').toLowerCase();
+    const bfColor = pid.includes('pico')
+      ? '#b7d855'
+      : pid.includes('sakura')
+        ? '#ff477e'
+        : this.chart?.playerColor || this.catalogEntry?.playerColor || '#31b0d1';
+
+    ctx.fillStyle = '#09070f';
+    ctx.fillRect(barX - 2, barY - 2, barW + 4, barH + 4);
+    if (this.assets.healthBarImg) {
+      ctx.drawImage(this.assets.healthBarImg, barX - 3, barY - 2, barW + 6, barH + 4);
+    }
+
+    ctx.fillStyle = oppColor;
+    ctx.fillRect(barX + 4, barY + 3, oppWidth, innerH);
+    ctx.fillStyle = bfColor;
+    ctx.fillRect(barX + 4 + oppWidth, barY + 3, bfWidth, innerH);
+
+    const splitX = barX + 4 + oppWidth;
+    const iconCenterY = barY + barH * 0.5;
+    const sc = 0.72 * this.iconScale;
+
+    if (this.assets.oppIconImg) {
+      this.drawCharacterIcon(ctx, this.assets.oppIconImg, splitX - 46, iconCenterY, sc, healthNorm > 0.8, false);
+    }
+    if (this.assets.bfIconImg) {
+      this.drawCharacterIcon(ctx, this.assets.bfIconImg, splitX + 46, iconCenterY, sc, healthNorm < 0.2, true);
+    }
+  }
+
+  private drawCharacterIcon(
+    ctx: CanvasRenderingContext2D,
+    img: HTMLImageElement | HTMLCanvasElement,
+    cx: number,
+    cy: number,
+    scale: number,
+    isLosing: boolean,
+    flipX: boolean
+  ): void {
+    const frameW = Math.min(150, img.width);
+    const frameH = img.height;
+    const hasTwoFrames = img.width >= 300;
+    const srcX = hasTwoFrames && isLosing ? 150 : 0;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(flipX ? -scale : scale, scale);
+    ctx.drawImage(img, srcX, 0, frameW, frameH, -frameW * 0.5, -frameH * 0.5, frameW, frameH);
+    ctx.restore();
+  }
+
+  private keydownHandler = (e: KeyboardEvent) => {
+    if (this.gameState !== 'playing') return;
+    if (e.repeat) return;
+    if (e.code === 'Space' && this.stage?.id === 'sansHall' && (this.sansDodgeWindow?.active || this.activeKeyCount <= 6)) {
+      e.preventDefault();
+      this.triggerDodge();
+      return;
+    }
+    const map = buildKeyCodeMap(this.activeKeyCount, this.settings.keybindPreset);
+    const laneIdx = map[e.code];
+    if (laneIdx !== undefined) {
+      e.preventDefault();
+      this.pressLane(laneIdx, 'keyboard');
+    }
+  };
+
+  private keyupHandler = (e: KeyboardEvent) => {
+    const map = buildKeyCodeMap(this.activeKeyCount, this.settings.keybindPreset);
+    const laneIdx = map[e.code];
+    if (laneIdx !== undefined) {
+      this.releaseLane(laneIdx, 'keyboard');
+    }
+  };
+
+  private mapPointerToLane(clientX: number, clientY: number): number | null {
+    const rect = this.canvas.getBoundingClientRect();
+    const contained = getContainedRect(rect.width, rect.height, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+    const localX = clientX - rect.left - contained.x;
+    const localY = clientY - rect.top - contained.y;
+    if (localX < 0 || localX > contained.width || localY < 0 || localY > contained.height) {
+      return null;
+    }
+    const virtualX = (localX / contained.width) * VIRTUAL_WIDTH;
+    return mapCanvasXToLane(virtualX, VIRTUAL_WIDTH, this.settings.middlescroll, this.activeKeyCount, true);
+  }
+
+  private canvasPointerDown = (e: PointerEvent) => {
+    if (this.gameState !== 'playing') return;
+    this.audio.ensureContext();
+    const lane = this.mapPointerToLane(e.clientX, e.clientY);
+    if (lane === null) return;
+    e.preventDefault();
+    try {
+      this.canvas.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+    this.canvasPointers.set(e.pointerId, lane);
+    this.pressLane(lane, 'touch');
+  };
+
+  private canvasPointerMove = (e: PointerEvent) => {
+    if (!this.canvasPointers.has(e.pointerId)) return;
+    const prevLane = this.canvasPointers.get(e.pointerId);
+    const nextLane = this.mapPointerToLane(e.clientX, e.clientY);
+    if (nextLane !== prevLane) {
+      this.canvasPointers.set(e.pointerId, nextLane ?? -1);
+      if (prevLane !== undefined && prevLane >= 0) {
+        const stillHeld = Array.from(this.canvasPointers.values()).includes(prevLane);
+        if (!stillHeld) this.releaseLane(prevLane, 'touch');
+      }
+      if (nextLane !== null) {
+        this.pressLane(nextLane, 'touch');
+      }
+    }
+  };
+
+  private canvasPointerUp = (e: PointerEvent) => {
+    if (!this.canvasPointers.has(e.pointerId)) return;
+    const prevLane = this.canvasPointers.get(e.pointerId);
+    this.canvasPointers.delete(e.pointerId);
+    if (prevLane !== undefined && prevLane >= 0) {
+      const stillHeld = Array.from(this.canvasPointers.values()).includes(prevLane);
+      if (!stillHeld) this.releaseLane(prevLane, 'touch');
+    }
+  };
+
+  private blurHandler = () => {
+    this.releaseAllInputs();
+  };
+
+  private attachInputListeners(): void {
+    window.addEventListener('keydown', this.keydownHandler);
+    window.addEventListener('keyup', this.keyupHandler);
+    window.addEventListener('blur', this.blurHandler);
+    this.canvas.addEventListener('pointerdown', this.canvasPointerDown);
+    this.canvas.addEventListener('pointermove', this.canvasPointerMove);
+    this.canvas.addEventListener('pointerup', this.canvasPointerUp);
+    this.canvas.addEventListener('pointercancel', this.canvasPointerUp);
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.stop();
+    window.removeEventListener('keydown', this.keydownHandler);
+    window.removeEventListener('keyup', this.keyupHandler);
+    window.removeEventListener('blur', this.blurHandler);
+    this.canvas.removeEventListener('pointerdown', this.canvasPointerDown);
+    this.canvas.removeEventListener('pointermove', this.canvasPointerMove);
+    this.canvas.removeEventListener('pointerup', this.canvasPointerUp);
+    this.canvas.removeEventListener('pointercancel', this.canvasPointerUp);
+  }
+}

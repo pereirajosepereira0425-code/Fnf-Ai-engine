@@ -1,0 +1,31 @@
+{
+	"storyName": "The Real Babs Seed Song",
+	"difficulties": "Normal",
+	"hideFreeplay": false,
+	"weekBackground": "",
+	"weekBefore": "tutorial",
+	"freeplayColor": [
+		255,
+		102,
+		102
+	],
+	"startUnlocked": true,
+	"hideStoryMode": true,
+	"weekCharacters": [
+		"",
+		"",
+		""
+	],
+	"songs": [
+		[
+			"The Real Babs Seed Song",
+			"babs",
+			[
+				255,
+				102,
+				102
+			]
+		]
+	],
+	"weekName": "The Real Babs Seed Song"
+}

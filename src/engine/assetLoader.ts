@@ -1,0 +1,1482 @@
+import { buildAnimateAtlasAsset, type AnimateAtlasAsset, type BtaAnimationJson, type BtaSpritemap } from './animateAtlas';
+import {
+  parseLegacyFNFChart,
+  parseVSliceChart,
+  type LegacyFNFChartRaw,
+  type VSliceChartRaw,
+  type VSliceMetadataRaw,
+} from './chartParser';
+import { parsePackerTxt, parseSparrowXml } from './sparrowParser';
+import type {
+  CharacterConfig,
+  DifficultyId,
+  ModIconConfig,
+  ParsedChart,
+  SongCatalogEntry,
+  StageConfig,
+  SubTextureFrame,
+} from './types';
+
+export interface SparrowAtlasSlice {
+  image: HTMLImageElement | HTMLCanvasElement;
+  frames: SubTextureFrame[];
+  sheetScale: number;
+}
+
+export interface SparrowAtlasAsset extends SparrowAtlasSlice {
+  extraAtlases?: Map<string, SparrowAtlasSlice>;
+}
+
+export interface LoadedCharacter {
+  id: string;
+  config: CharacterConfig;
+  type: 'animateatlas' | 'sparrow';
+  animateAtlas?: AnimateAtlasAsset;
+  sparrowAtlas?: SparrowAtlasAsset;
+  deathAnimateAtlas?: AnimateAtlasAsset;
+  abotAtlas?: AnimateAtlasAsset;
+}
+
+export interface LoadedStage {
+  id: string;
+  config: StageConfig;
+  images: Map<string, HTMLImageElement>;
+  animateProps: Map<string, AnimateAtlasAsset>;
+  sparrowProps: Map<string, SparrowAtlasAsset>;
+  tankmanKilledAtlas?: SparrowAtlasAsset | null;
+  extraChars?: Map<string, LoadedCharacter>;
+  extraAtlases?: Map<string, SparrowAtlasAsset>;
+  extraImages?: Map<string, HTMLImageElement>;
+}
+
+const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
+const jsonCache = new Map<string, Promise<unknown>>();
+const textCache = new Map<string, Promise<string | null>>();
+
+export function resolveFnfUrl(relPath: string): string {
+  if (
+    relPath.startsWith('/api/') ||
+    relPath.startsWith('/mods/') ||
+    relPath.startsWith('/fnf/') ||
+    relPath.startsWith('http://') ||
+    relPath.startsWith('https://')
+  ) {
+    return relPath;
+  }
+  const clean = relPath.replace(/^\/+/, '');
+  return `/api/fnf/${clean}`;
+}
+
+export function resolveGithubModUrl(repo: string, branch: string, relPath: string): string {
+  const clean = relPath.replace(/^\/+/, '');
+  return `/api/gh/${repo}/${branch}/${clean}`;
+}
+
+export function resolveIconId(characterId: string): string {
+  const id = (characterId || '').toLowerCase();
+  if (id === 'pico-playable' || id === 'pico-dark' || id === 'pico-holding-nene' || id === 'pico-blazin' || id === 'pico') return 'pico';
+  if (id === 'pico-pixel') return 'pico-pixel';
+  if (id === 'sserafim-sakura' || id === 'sakura') return 'sakura';
+  if (id === 'sserafim-kazuha' || id === 'kazuha') return 'kazuha';
+  if (id === 'sserafim-gf' || id.startsWith('nene') || id.startsWith('gf')) return 'gf';
+  if (id.startsWith('bf')) return 'bf';
+  if (id.startsWith('mom')) return 'mom';
+  if (id.includes('parents')) return 'parents';
+  if (id.includes('monster')) return 'monster';
+  if (id.includes('senpai-angry')) return 'senpai-angry';
+  if (id.includes('senpai')) return 'senpai';
+  if (id.includes('spirit')) return 'spirit';
+  if (id.includes('spooky')) return 'spooky';
+  if (id.includes('tankman')) return 'tankman';
+  if (id.includes('darnell')) return 'darnell';
+  if (id.includes('tricky')) return 'tricky';
+  if (id.includes('whitty')) return 'whitty';
+  if (id.includes('shaggy')) return 'shaggy';
+  if (id.includes('gar')) return 'garcello';
+  if (id.includes('cuphead')) return 'cuphead';
+  if (id.includes('sans')) return 'sans';
+  if (id.includes('bendy')) return 'bendy';
+  if (id.includes('bambi')) return 'bambi';
+  if (id.includes('dave')) return 'dave';
+  if (id.includes('babs')) return 'babs';
+  if (id.includes('bloom')) return 'bloom';
+  return id || 'dad';
+}
+
+export function resolveEffectiveVariation(
+  difficulty: DifficultyId | string,
+  variation = 'default'
+): string {
+  if ((difficulty === 'erect' || difficulty === 'nightmare') && (!variation || variation === 'default')) {
+    return 'erect';
+  }
+  return variation || 'default';
+}
+
+export function loadImage(relPath: string): Promise<HTMLImageElement | null> {
+  if (imageCache.has(relPath)) return imageCache.get(relPath)!;
+  const promise = new Promise<HTMLImageElement | null>((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => {
+      if (
+        relPath.startsWith('/api/') ||
+        relPath.startsWith('/mods/') ||
+        relPath.startsWith('/fnf/') ||
+        relPath.startsWith('http')
+      ) {
+        imageCache.delete(relPath);
+        resolve(null);
+        return;
+      }
+      const fallback = new Image();
+      fallback.onload = () => resolve(fallback);
+      fallback.onerror = () => {
+        imageCache.delete(relPath);
+        resolve(null);
+      };
+      fallback.src = `/fnf/${relPath.replace(/^\/+/, '')}`;
+    };
+    img.src = resolveFnfUrl(relPath);
+  });
+  imageCache.set(relPath, promise);
+  return promise;
+}
+
+async function fetchTextWithFallback(relPath: string): Promise<string | null> {
+  try {
+    const res = await fetch(resolveFnfUrl(relPath));
+    if (res.ok) return await res.text();
+    if (
+      !relPath.startsWith('/api/') &&
+      !relPath.startsWith('/mods/') &&
+      !relPath.startsWith('/fnf/') &&
+      !relPath.startsWith('http')
+    ) {
+      const staticRes = await fetch(`/fnf/${relPath.replace(/^\/+/, '')}`);
+      if (staticRes.ok) return await staticRes.text();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadText(relPath: string): Promise<string | null> {
+  if (textCache.has(relPath)) return textCache.get(relPath)!;
+  const p = (async () => {
+    let txt = await fetchTextWithFallback(relPath);
+    if (txt === null) {
+      await new Promise((r) => setTimeout(r, 250));
+      txt = await fetchTextWithFallback(relPath);
+    }
+    if (txt === null) {
+      textCache.delete(relPath);
+    }
+    return txt;
+  })();
+  textCache.set(relPath, p);
+  return p;
+}
+
+export async function loadJson<T>(relPath: string): Promise<T | null> {
+  if (jsonCache.has(relPath)) return jsonCache.get(relPath) as Promise<T | null>;
+  const p = (async () => {
+    const txt = await loadText(relPath);
+    if (!txt) {
+      jsonCache.delete(relPath);
+      return null;
+    }
+    try {
+      return JSON.parse(txt) as T;
+    } catch {
+      jsonCache.delete(relPath);
+      return null;
+    }
+  })();
+  jsonCache.set(relPath, p);
+  return p;
+}
+
+/**
+ * Downscales massive >4096px sheets (e.g. Shaggy 8192x8192, WhittyCrazy 8192x8192,
+ * BallisticBackground 7680x4204) cleanly into a GPU/Skia-safe 4096px offscreen canvas
+ * and scales every frame's coords proportionally while recording `sheetScale = 1 / scale`
+ * so `drawSparrowFrame` renders at 100% original world dimensions with zero torn limbs.
+ */
+function normalizeOversizedSheet(
+  img: HTMLImageElement,
+  frames: SubTextureFrame[]
+): SparrowAtlasSlice {
+  const maxDim = Math.max(img.width, img.height);
+  if (maxDim <= 4096 || typeof document === 'undefined') {
+    return { image: img, frames, sheetScale: 1 };
+  }
+  const s = 4096 / maxDim;
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(img.width * s));
+  c.height = Math.max(1, Math.round(img.height * s));
+  const cctx = c.getContext('2d');
+  if (!cctx) {
+    return { image: img, frames, sheetScale: 1 };
+  }
+  cctx.drawImage(img, 0, 0, c.width, c.height);
+
+  const scaledFrames: SubTextureFrame[] = frames.map((f) => ({
+    name: f.name,
+    x: f.x * s,
+    y: f.y * s,
+    width: Math.max(1, f.width * s),
+    height: Math.max(1, f.height * s),
+    frameX: f.frameX * s,
+    frameY: f.frameY * s,
+    frameWidth: f.frameWidth * s,
+    frameHeight: f.frameHeight * s,
+    rotated: f.rotated,
+  }));
+
+  return {
+    image: c,
+    frames: scaledFrames,
+    sheetScale: 1 / s,
+  };
+}
+
+export async function loadSparrowAtlas(baseRelPath: string): Promise<SparrowAtlasAsset | null> {
+  const clean = baseRelPath.replace(/\.(png|xml)$/i, '');
+  const [img, xml] = await Promise.all([loadImage(`${clean}.png`), loadText(`${clean}.xml`)]);
+  if (!img || !xml) return null;
+  const parsed = parseSparrowXml(xml);
+  return normalizeOversizedSheet(img, parsed);
+}
+
+export async function loadPackerAtlas(baseRelPath: string): Promise<SparrowAtlasAsset | null> {
+  const clean = baseRelPath.replace(/\.(png|txt)$/i, '');
+  const [img, txt] = await Promise.all([loadImage(`${clean}.png`), loadText(`${clean}.txt`)]);
+  if (!img || !txt) return null;
+  const parsed = parsePackerTxt(txt);
+  return normalizeOversizedSheet(img, parsed);
+}
+
+export async function loadAnimateAtlas(dirRelPath: string): Promise<AnimateAtlasAsset | null> {
+  const clean = dirRelPath.replace(/\/+$/, '');
+  const [anim, spritemap, img] = await Promise.all([
+    loadJson<BtaAnimationJson>(`${clean}/Animation.json`),
+    loadJson<BtaSpritemap>(`${clean}/spritemap1.json`),
+    loadImage(`${clean}/spritemap1.png`),
+  ]);
+  if (!anim || !spritemap || !img) return null;
+  return buildAnimateAtlasAsset(anim, spritemap, img);
+}
+
+/**
+ * Loads a gameplay health bar icon (returns 300x150 canvas/image with normal & losing icons side-by-side).
+ */
+export async function loadGameplayIcon(
+  characterId: string,
+  iconConfig?: ModIconConfig,
+  fallbackId?: string
+): Promise<HTMLImageElement | HTMLCanvasElement | null> {
+  if (iconConfig) {
+    if (iconConfig.type === 'url' && iconConfig.url) {
+      const img = await loadImage(iconConfig.url);
+      if (img) return img;
+    } else if (iconConfig.type === 'grid' && iconConfig.url && typeof document !== 'undefined') {
+      const gridImg = await loadImage(iconConfig.url);
+      if (gridImg) {
+        const col = iconConfig.gridCol ?? 0;
+        const row = iconConfig.gridRow ?? 0;
+        const c = document.createElement('canvas');
+        c.width = 300;
+        c.height = 150;
+        const cctx = c.getContext('2d');
+        if (cctx) {
+          cctx.drawImage(gridImg, col * 150, row * 150, 300, 150, 0, 0, 300, 150);
+          return c;
+        }
+      }
+    } else if (iconConfig.type === 'sparrow' && iconConfig.url && iconConfig.prefix && typeof document !== 'undefined') {
+      const base = iconConfig.url.replace(/\.(png|xml)$/i, '');
+      const sp = await loadSparrowAtlas(base);
+      if (sp) {
+        const f = sp.frames.find((fr) => fr.name.startsWith(iconConfig.prefix!)) || sp.frames[0];
+        if (f) {
+          const c = document.createElement('canvas');
+          c.width = 150;
+          c.height = 150;
+          const cctx = c.getContext('2d');
+          if (cctx) {
+            const sc = Math.min(130 / f.width, 130 / f.height);
+            const dw = f.width * sc;
+            const dh = f.height * sc;
+            cctx.drawImage(sp.image, f.x, f.y, f.width, f.height, (150 - dw) / 2, (150 - dh) / 2, dw, dh);
+            return c;
+          }
+        }
+      }
+    }
+  }
+
+  if (characterId === 'bloom') {
+    const bloomIcon = await loadImage('/mods/babs-sneed/The Real Babs Seed Song/images/icons/icon-bloom.png');
+    if (bloomIcon) return bloomIcon;
+  }
+
+  const iconId = resolveIconId(characterId);
+  const direct = await loadImage(`preload/images/icons/icon-${iconId}.png`);
+  if (direct) return direct;
+  if (fallbackId) {
+    const fb = await loadImage(`preload/images/icons/icon-${fallbackId}.png`);
+    if (fb) return fb;
+  }
+  return loadImage('preload/images/icons/icon-dad.png');
+}
+
+function resolveCharacterAssetPath(assetPath: string): string {
+  if (
+    assetPath.startsWith('/api/') ||
+    assetPath.startsWith('/mods/') ||
+    assetPath.startsWith('http')
+  ) {
+    return assetPath;
+  }
+  if (assetPath.startsWith('shared:')) {
+    return `shared/images/${assetPath.slice('shared:'.length)}`;
+  }
+  if (assetPath.startsWith('preload:')) {
+    return `preload/images/${assetPath.slice('preload:'.length)}`;
+  }
+  if (assetPath.startsWith('characters/')) {
+    return `shared/images/${assetPath}`;
+  }
+  return `shared/images/${assetPath}`;
+}
+
+const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
+  whitty: {
+    name: 'Whitty',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/WhittySprites'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Idle', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Sing Left', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Sing Down', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Sing Up', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Sing Right', frameRate: 24, looped: false },
+    ],
+  },
+  whittyCrazy: {
+    name: 'Whitty (Ballistic)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/WhittyCrazy'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Whitty idle dance', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Whitty Sing Note LEFT', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Whitty Sing Note DOWN', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Whitty Sing Note UP', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'whitty sing note right', frameRate: 24, looped: false },
+    ],
+  },
+  'gf-whitty': {
+    name: 'Girlfriend (Vs. Whitty)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/GF_Standing_Sway'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'danceLeft', prefix: 'Idle Left', frameRate: 24, looped: false },
+      { name: 'danceRight', prefix: 'Idle Right', frameRate: 24, looped: false },
+      { name: 'sad', prefix: 'Sad', frameRate: 24, looped: false },
+      { name: 'scared', prefix: 'Scared', frameRate: 24, looped: false },
+    ],
+  },
+  tricky: {
+    name: 'Tricky',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FirePlayz132/FnfVsTricky', 'main', 'assets/clown/images/tricky'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Idle', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Sing Left', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Sing Down', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Sing Up', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Sing Right', frameRate: 24, looped: false },
+    ],
+  },
+  garcello: {
+    name: 'Garcello',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('Superman60201/garcello', 'main', 'assets/shared/images/garcello_assets'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'garcello idle dance', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'garcello Sing Note LEFT', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'garcello Sing Note DOWN', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'garcello Sing Note UP', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'garcello Sing Note RIGHT', frameRate: 24, looped: false },
+    ],
+  },
+  gardead: {
+    name: 'Garcello (Fading)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('Superman60201/garcello', 'main', 'assets/shared/images/garcellodead_assets'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'garcello idle dance', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'garcello Sing Note LEFT', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'garcello Sing Note DOWN', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'garcello Sing Note UP', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'garcello Sing Note RIGHT', frameRate: 24, looped: false },
+    ],
+  },
+  garghost: {
+    name: 'Garcello (Ghost)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('Superman60201/garcello', 'main', 'assets/shared/images/garcelloghosty_assets'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'garcello idle dance', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'garcello Sing Note LEFT', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'garcello Sing Note DOWN', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'garcello Sing Note UP', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'garcello Sing Note RIGHT', frameRate: 24, looped: false },
+    ],
+  },
+  // Indie Cross Characters
+  cuphead: {
+    name: 'Cuphead',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Cuphead_Remastered'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Cuphead_standing instance ', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right instance ', frameRate: 24, looped: false },
+      { name: 'dodge', prefix: 'Dodge instance ', frameRate: 24, looped: false },
+      { name: 'shoot', prefix: 'Shoot instance ', frameRate: 24, looped: false },
+      { name: 'hurt', prefix: 'Hurt instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'cuphead-pissed': {
+    name: 'Cuphead (Knockout)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Cuphead Pissed'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Cuphead_standing instance ', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'nm-cuphead': {
+    name: 'Nightmare Cuphead',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Nightmare_Cuphead'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Nightmare Cuphead Idle', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right', frameRate: 24, looped: false },
+    ],
+  },
+  sans: {
+    name: 'Sans',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Sans'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Sans FNF instance ', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right instance ', frameRate: 24, looped: false },
+      { name: 'dodge', prefix: 'SansDodge instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'sans-phase3': {
+    name: 'Sans (Bad Time)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Sans_Phase_3'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Sans FNF', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right', frameRate: 24, looped: false },
+    ],
+  },
+  bendy: {
+    name: 'Bendy (Ink Demon)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Bendy_remastered'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Bendy Idle instance ', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'bendydown instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'B-Right instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'bendy-run': {
+    name: 'Bendy (Nightmare Run)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Bendy_run_Remastered'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Bendy Run instance ', frameRate: 24, looped: true },
+      { name: 'singLEFT', prefix: 'Leftr instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Dowwn instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Upp instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'bendy-run-dark': {
+    name: 'Bendy (Nightmare Run Dark)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/dark/Bendy_run_Remastered'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Bendy Run instance ', frameRate: 24, looped: true },
+      { name: 'singLEFT', prefix: 'Leftr instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Dowwn instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Upp instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'bf-chase': {
+    name: 'Boyfriend (Nightmare Run)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/NM_run_BF'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Run_cycle instance ', frameRate: 24, looped: true },
+      { name: 'close', prefix: 'Run_When Bendy is Close instance ', frameRate: 24, looped: true },
+      { name: 'singLEFT', prefix: 'Leftt instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Rightt instance ', frameRate: 24, looped: false },
+      { name: 'singLEFTmiss', prefix: 'Left Miss instance ', frameRate: 24, looped: false },
+      { name: 'singDOWNmiss', prefix: 'Down Miss instance ', frameRate: 24, looped: false },
+      { name: 'singUPmiss', prefix: 'Up Miss instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHTmiss', prefix: 'Right Miss instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'bf-chase-dark': {
+    name: 'Boyfriend (Nightmare Run Dark)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/dark/NM-run-BF-Dark'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Run_cycle instance ', frameRate: 24, looped: true },
+      { name: 'close', prefix: 'Run_When Bendy is Close instance ', frameRate: 24, looped: true },
+      { name: 'singLEFT', prefix: 'Leftt instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Rightt instance ', frameRate: 24, looped: false },
+      { name: 'singLEFTmiss', prefix: 'Left Miss instance ', frameRate: 24, looped: false },
+      { name: 'singDOWNmiss', prefix: 'Down Miss instance ', frameRate: 24, looped: false },
+      { name: 'singUPmiss', prefix: 'Up Miss instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHTmiss', prefix: 'Right Miss instance ', frameRate: 24, looped: false },
+    ],
+  },
+  // Vs. Dave & Bambi + Spamtrack Characters
+  dave: {
+    name: 'Dave',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/dave_sheet'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'idleDance', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right', frameRate: 24, looped: false },
+    ],
+  },
+  'dave-3d': {
+    name: 'Dave (Polygonized 3D)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/Dave_insanity_3d'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'DaveAngry idle dance', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'DaveAngry Sing Note LEFT', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'DaveAngry Sing Note DOWN', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'DaveAngry Sing Note UP', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'DaveAngry Sing Note RIGHT', frameRate: 24, looped: false },
+    ],
+  },
+  bambi: {
+    name: 'Bambi',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/bambiRemake'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Idle', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'left', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'down', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'up', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'right', frameRate: 24, looped: false },
+    ],
+  },
+  'bambi-unfair': {
+    name: 'Expunged (Unfair / Thearchy)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/unfair_bambi'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'idle', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'singLEFT', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'singDOWN', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'singUP', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'singRIGHT', frameRate: 24, looped: false },
+    ],
+  },
+  'splitathon-dave': {
+    name: 'Splitathon Dave',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/splitathon/Splitathon_Dave'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'idle', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'left', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'down', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'up', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'right', frameRate: 24, looped: false },
+    ],
+  },
+};
+
+interface PsychCharacterRaw {
+  image?: string;
+  flip_x?: boolean;
+  scale?: number;
+  position?: [number, number];
+  animations?: Array<{
+    anim: string;
+    name: string;
+    fps?: number;
+    loop?: boolean;
+    offsets?: [number, number];
+    indices?: number[];
+  }>;
+}
+
+async function loadPsychJsonCharacter(
+  characterId: string,
+  jsonUrl: string,
+  imageBasePrefix: string
+): Promise<CharacterConfig | null> {
+  const psych = await loadJson<PsychCharacterRaw>(jsonUrl);
+  if (!psych || !psych.image) return null;
+  const imgRel = psych.image.replace(/^characters\//, '');
+  return {
+    name: characterId,
+    renderType: 'sparrow',
+    isPsych: true,
+    assetPath: `${imageBasePrefix}${imgRel}`,
+    flipX: Boolean(psych.flip_x),
+    scale: psych.scale ?? 1,
+    animations: (psych.animations || []).map((a) => ({
+      name: a.anim,
+      prefix: a.name,
+      frameRate: a.fps ?? 24,
+      looped: Boolean(a.loop),
+      offsets: a.offsets,
+      frameIndices: a.indices && a.indices.length > 0 ? a.indices : undefined,
+    })),
+  };
+}
+
+export async function loadCharacter(characterId: string): Promise<LoadedCharacter | null> {
+  if (!characterId || characterId === 'none') return null;
+  let config: CharacterConfig | null = MOD_SPARROW_CHARACTERS[characterId] || null;
+
+  if (
+    !config &&
+    (characterId === 'shaggy' ||
+      characterId === 'sshaggy' ||
+      characterId === 'wbshaggy' ||
+      characterId === 'pshaggy')
+  ) {
+    config = await loadPsychJsonCharacter(
+      characterId,
+      resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', `assets/characters/${characterId}.json`),
+      resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/characters/')
+    );
+  }
+
+  // Babs Sneed local bundled Psych characters (textures reside under images/characters/)
+  if (!config && (characterId === 'babs' || characterId === 'bloom' || characterId === 'scootaloo')) {
+    config = await loadPsychJsonCharacter(
+      characterId,
+      `/mods/babs-sneed/The Real Babs Seed Song/characters/${characterId}.json`,
+      '/mods/babs-sneed/The Real Babs Seed Song/images/characters/'
+    );
+  }
+
+  if (!config) {
+    config = await loadJson<CharacterConfig>(`preload/data/characters/${characterId}.json`);
+  }
+
+  if (!config) {
+    const fallbackId = characterId.includes('bf')
+      ? 'bf'
+      : characterId.includes('gf') || characterId.includes('nene')
+        ? 'gf'
+        : characterId.includes('pico')
+          ? 'pico'
+          : 'dad';
+    config = await loadJson<CharacterConfig>(`preload/data/characters/${fallbackId}.json`);
+    if (!config) return null;
+  }
+
+  const assetDir = resolveCharacterAssetPath(config.assetPath);
+  const isAnimate =
+    config.renderType === 'animateatlas' || config.renderType === 'multianimateatlas';
+
+  if (isAnimate) {
+    const animateAtlas = await loadAnimateAtlas(assetDir);
+    if (animateAtlas) {
+      let deathAnimateAtlas: AnimateAtlasAsset | undefined;
+      let abotAtlas: AnimateAtlasAsset | undefined;
+      if (characterId === 'bf') {
+        deathAnimateAtlas = (await loadAnimateAtlas('shared/images/characters/bf-death')) || undefined;
+      }
+      if (characterId.startsWith('nene') && !characterId.includes('pixel')) {
+        abotAtlas = (await loadAnimateAtlas('shared/images/characters/abot/abotSystem')) || undefined;
+      }
+      return {
+        id: characterId,
+        config,
+        type: 'animateatlas',
+        animateAtlas,
+        deathAnimateAtlas,
+        abotAtlas,
+      };
+    }
+  }
+
+  if (config.renderType === 'packer') {
+    const packerAtlas = await loadPackerAtlas(assetDir);
+    if (packerAtlas) {
+      return {
+        id: characterId,
+        config,
+        type: 'sparrow',
+        sparrowAtlas: packerAtlas,
+      };
+    }
+  }
+
+  const sparrowAtlas = await loadSparrowAtlas(assetDir);
+  if (sparrowAtlas) {
+    // Support multisparrow extra animation sheets (e.g. bf-holding-gf death sheet)
+    if (config.renderType === 'multisparrow') {
+      const extraPaths = Array.from(
+        new Set(
+          config.animations
+            .map((a) => a.assetPath)
+            .filter((p): p is string => Boolean(p && p !== config!.assetPath))
+        )
+      );
+      if (extraPaths.length > 0) {
+        const extraMap = new Map<string, SparrowAtlasSlice>();
+        await Promise.all(
+          extraPaths.map(async (ep) => {
+            const loaded = await loadSparrowAtlas(resolveCharacterAssetPath(ep));
+            if (loaded) extraMap.set(ep, loaded);
+          })
+        );
+        sparrowAtlas.extraAtlases = extraMap;
+      }
+    }
+
+    return {
+      id: characterId,
+      config,
+      type: 'sparrow',
+      sparrowAtlas,
+    };
+  }
+
+  if (characterId === 'bf' || characterId === 'sserafim-sakura') {
+    const bfSparrow = await loadSparrowAtlas('shared/images/characters/BOYFRIEND');
+    if (bfSparrow) {
+      return {
+        id: characterId,
+        config,
+        type: 'sparrow',
+        sparrowAtlas: bfSparrow,
+      };
+    }
+  }
+
+  return null;
+}
+
+const MOD_STAGE_CONFIGS: Record<string, StageConfig> = {
+  whittyAlley: {
+    name: 'Back Alley (Vs. Whitty)',
+    cameraZoom: 0.80,
+    props: [
+      {
+        name: 'whittyBack',
+        assetPath: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/whittyBack'),
+        position: [-500, -260],
+        scale: [1, 1],
+        scroll: [0.95, 0.95],
+        zIndex: 10,
+      },
+      {
+        name: 'whittyFront',
+        assetPath: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/whittyFront'),
+        position: [-500, 559],
+        scale: [1, 1],
+        scroll: [1, 1],
+        zIndex: 20,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [980, 910] },
+      dad: { zIndex: 200, position: [340, 910] },
+      gf: { zIndex: 100, position: [670, 885] },
+    },
+  },
+  whittyAlleyBallistic: {
+    name: 'Back Alley · Ballistic (Vs. Whitty)',
+    cameraZoom: 0.80,
+    props: [
+      {
+        name: 'ballisticBg',
+        assetPath: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/BallisticBackground'),
+        position: [-500, -260],
+        scale: [1, 1],
+        scroll: [0.95, 0.95],
+        zIndex: 10,
+        animations: [{ name: 'idle', prefix: 'Background Whitty Moving', looped: true, frameRate: 24 }],
+      },
+      {
+        name: 'whittyFront',
+        assetPath: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/whittyFront'),
+        position: [-500, 559],
+        scale: [1, 1],
+        scroll: [1, 1],
+        zIndex: 20,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [980, 910] },
+      dad: { zIndex: 200, position: [340, 910] },
+      gf: { zIndex: 100, position: [670, 885] },
+    },
+  },
+  shaggySky: {
+    name: 'Astral Sky (Vs. Shaggy)',
+    cameraZoom: 0.70,
+    props: [
+      {
+        name: 'sky',
+        assetPath: resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/OBG/sky'),
+        position: [-800, -560],
+        scale: [1.3, 1.3],
+        scroll: [0.25, 0.25],
+        zIndex: 5,
+      },
+      {
+        name: 'clouds',
+        assetPath: resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/OBG/clouds'),
+        position: [-750, -340],
+        scale: [1.15, 1.15],
+        scroll: [0.45, 0.45],
+        zIndex: 10,
+      },
+      {
+        name: 'backmount',
+        assetPath: resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/OBG/backmount'),
+        position: [-750, -220],
+        scale: [1.15, 1.15],
+        scroll: [0.65, 0.65],
+        zIndex: 15,
+      },
+      {
+        name: 'middlemount',
+        assetPath: resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/OBG/middlemount'),
+        position: [-720, -140],
+        scale: [1.15, 1.15],
+        scroll: [0.8, 0.8],
+        zIndex: 20,
+      },
+      {
+        name: 'ground',
+        assetPath: resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/OBG/ground'),
+        position: [-720, 120],
+        scale: [1.2, 1.2],
+        scroll: [1, 1],
+        zIndex: 30,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [990, 910] },
+      dad: { zIndex: 200, position: [330, 895], scale: 0.85 },
+      gf: { zIndex: 100, position: [660, 840] },
+    },
+  },
+  babsBackyard: {
+    name: 'Ponyville Backyard (Babs Sneed · HARDPORT)',
+    cameraZoom: 1.0,
+    props: [
+      {
+        name: 'sky',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/sky',
+        position: [0, -532],
+        scale: [1, 1],
+        scroll: [0, 0.3],
+        zIndex: 1,
+      },
+      {
+        name: 'treebg',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/treesbg',
+        position: [830.25, -56],
+        scale: [1, 1],
+        scroll: [0.5, 0.5],
+        zIndex: 5,
+      },
+      {
+        name: 'ground',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/ground',
+        position: [-122.65, -62.2],
+        scale: [1, 1],
+        scroll: [0.7, 0.7],
+        zIndex: 10,
+      },
+      {
+        name: 'trees',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/trees',
+        position: [-128, -500],
+        scale: [1, 1],
+        scroll: [0.7, 0.7],
+        zIndex: 12,
+      },
+      {
+        name: 'house',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/house',
+        position: [-199, 282],
+        scale: [1, 1],
+        scroll: [1.1, 1.1],
+        zIndex: 14,
+      },
+      {
+        name: 'tiara',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/characters/tiara',
+        position: [-102, 25],
+        scale: [1, 1],
+        scroll: [1, 1],
+        zIndex: 160,
+        animations: [
+          { name: 'idle', prefix: 'tiara idle', looped: true, frameRate: 24 },
+          { name: 'singLEFT', prefix: 'tiara left', looped: false, frameRate: 24 },
+          { name: 'singDOWN', prefix: 'tiara down', looped: false, frameRate: 24 },
+          { name: 'singUP', prefix: 'tiara up', looped: false, frameRate: 24 },
+          { name: 'singRIGHT', prefix: 'tiara right', looped: false, frameRate: 24 },
+          { name: 'blank1', prefix: 'tiara blank1', looped: false, frameRate: 24 },
+          { name: 'blank2', prefix: 'tiara blank2', looped: false, frameRate: 24 },
+          { name: 'mine', prefix: 'tiara mine', looped: false, frameRate: 24 },
+        ],
+      },
+      {
+        name: 'spoon',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/characters/spoon',
+        position: [129.3, 54.85],
+        scale: [0.88, 0.88],
+        scroll: [1, 1],
+        zIndex: 165,
+        animations: [
+          { name: 'idle', prefix: 'silver idle', looped: false, frameRate: 24 },
+          { name: 'blank1', prefix: 'silver blank1', looped: false, frameRate: 24 },
+          { name: 'blank2', prefix: 'silver blank2', looped: false, frameRate: 24 },
+          { name: 'mine', prefix: 'silver mine', looped: false, frameRate: 24 },
+        ],
+      },
+      {
+        name: 'sweetiebelle',
+        assetPath: '/mods/babs-sneed/The Real Babs Seed Song/images/sweetiebelle',
+        position: [1088, 253],
+        scale: [1, 1],
+        scroll: [0.7, 0.7],
+        angle: 8.6937,
+        zIndex: 400,
+        animations: [{ name: 'idle', prefix: 'sweetiebelle', looped: false, frameRate: 24 }],
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [1066, 383], scroll: [0.7, 0.7], angle: 8.6937, cameraOffsets: [30, 0] },
+      dad: { zIndex: 200, position: [426, 806], scroll: [1.1, 1.1], cameraOffsets: [30, 0] },
+      gf: { zIndex: 250, position: [942, 340], scroll: [0.7, 0.7], angle: 8.6937, cameraOffsets: [30, -90] },
+    },
+  },
+  cupField: {
+    name: 'Inkwell Meadow (Indie Cross)',
+    cameraZoom: 0.78,
+    props: [
+      {
+        name: 'cupBg0',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/BG-00'),
+        position: [-650, -350],
+        scale: [1.2, 1.2],
+        scroll: [0.4, 0.4],
+        zIndex: 5,
+      },
+      {
+        name: 'cupBg1',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/BG-01'),
+        position: [-650, -350],
+        scale: [1.2, 1.2],
+        scroll: [0.7, 0.7],
+        zIndex: 10,
+      },
+      {
+        name: 'cupFg',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/Foreground'),
+        position: [-650, -300],
+        scale: [1.2, 1.2],
+        scroll: [1, 1],
+        zIndex: 20,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [980, 910] },
+      dad: { zIndex: 200, position: [340, 900] },
+      gf: { zIndex: 100, position: [660, 820] },
+    },
+  },
+  sansHall: {
+    name: 'Judgement Hall (Indie Cross)',
+    cameraZoom: 0.85,
+    props: [
+      {
+        name: 'hall',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/hall'),
+        position: [-260, -90],
+        scale: [1.55, 1.55],
+        scroll: [1, 1],
+        zIndex: 10,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [960, 880] },
+      dad: { zIndex: 200, position: [360, 880] },
+      gf: { zIndex: 100, position: [660, 800] },
+    },
+  },
+  bendyFactory: {
+    name: 'Joey Drew Studios (Indie Cross)',
+    cameraZoom: 0.8,
+    props: [
+      {
+        name: 'solid',
+        assetPath: '#171310',
+        position: [-800, -600],
+        scale: [3000, 2200],
+        scroll: [0, 0],
+        zIndex: 1,
+      },
+      {
+        name: 'studioBack',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/BACKBACKgROUND'),
+        position: [-680, -340],
+        scale: [1.0, 1.0],
+        scroll: [0.6, 0.6],
+        zIndex: 5,
+      },
+      {
+        name: 'studioMid',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/MidGrounUTS'),
+        position: [-680, -300],
+        scale: [1.0, 1.0],
+        scroll: [0.9, 0.9],
+        zIndex: 10,
+      },
+      {
+        name: 'studioFg',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/ForegroundEEZNUTS'),
+        position: [-680, 240],
+        scale: [1.0, 1.0],
+        scroll: [1.0, 1.0],
+        zIndex: 400,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [980, 900] },
+      dad: { zIndex: 200, position: [340, 900] },
+      gf: { zIndex: 100, position: [660, 820] },
+    },
+  },
+  bendyChase: {
+    name: 'Nightmare Run Chase (Indie Cross)',
+    cameraZoom: 0.72,
+    props: [
+      {
+        name: 'solid',
+        assetPath: '#0e0b0a',
+        position: [-1200, -900],
+        scale: [4000, 2800],
+        scroll: [0, 0],
+        zIndex: 1,
+      },
+      {
+        name: 'hallway',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/run/Fuck_the_hallway'),
+        position: [-320, -140],
+        scale: [1.55, 1.55],
+        scroll: [0.5, 0.5],
+        zIndex: 10,
+        animations: [{ name: 'loop1', prefix: 'Loop01 instance 1', looped: true, frameRate: 75 }],
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [920, 895] },
+      dad: { zIndex: 200, position: [240, 900] },
+      gf: { zIndex: 100, position: [640, 820] },
+    },
+  },
+  daveHouse: {
+    name: "Dave's Backyard (Vs. Dave & Bambi)",
+    cameraZoom: 0.86,
+    props: [
+      {
+        name: 'sky',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/sky'),
+        position: [-650, -350],
+        scale: [1.1, 1.1],
+        scroll: [0.4, 0.4],
+        zIndex: 5,
+      },
+      {
+        name: 'hills',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/hills'),
+        position: [-650, -250],
+        scale: [1.1, 1.1],
+        scroll: [0.7, 0.7],
+        zIndex: 10,
+      },
+      {
+        name: 'gate',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/gate'),
+        position: [-600, -150],
+        scale: [1.1, 1.1],
+        scroll: [0.9, 0.9],
+        zIndex: 15,
+      },
+      {
+        name: 'grass',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/grass'),
+        position: [-650, 260],
+        scale: [1.1, 1.1],
+        scroll: [1, 1],
+        zIndex: 20,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [980, 890] },
+      dad: { zIndex: 200, position: [340, 880] },
+      gf: { zIndex: 100, position: [660, 800] },
+    },
+  },
+  bambiFarm: {
+    name: "Bambi's Cornfield (Vs. Dave & Bambi)",
+    cameraZoom: 0.86,
+    props: [
+      {
+        name: 'hills',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/orangey hills'),
+        position: [-650, -260],
+        scale: [1.1, 1.1],
+        scroll: [0.5, 0.5],
+        zIndex: 5,
+      },
+      {
+        name: 'farmhouse',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/funfarmhouse'),
+        position: [-300, -160],
+        scale: [1.0, 1.0],
+        scroll: [0.8, 0.8],
+        zIndex: 10,
+      },
+      {
+        name: 'grass',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/grass lands'),
+        position: [-650, 260],
+        scale: [1.1, 1.1],
+        scroll: [1, 1],
+        zIndex: 15,
+      },
+      {
+        name: 'fences',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/crazy fences'),
+        position: [-500, 120],
+        scale: [1.0, 1.0],
+        scroll: [1, 1],
+        zIndex: 18,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [980, 890] },
+      dad: { zIndex: 200, position: [340, 880] },
+      gf: { zIndex: 100, position: [660, 800] },
+    },
+  },
+  dave3d: {
+    name: '3D Chaos Void (Bambi & Dave)',
+    cameraZoom: 0.85,
+    props: [
+      {
+        name: 'redsky',
+        assetPath: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/redsky'),
+        position: [-650, -350],
+        scale: [1.25, 1.25],
+        scroll: [0.35, 0.35],
+        zIndex: 5,
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [980, 890] },
+      dad: { zIndex: 200, position: [340, 880] },
+      gf: { zIndex: 100, position: [660, 800] },
+    },
+  },
+};
+
+export async function loadStage(stageId: string): Promise<LoadedStage> {
+  const config =
+    MOD_STAGE_CONFIGS[stageId] ||
+    (await loadJson<StageConfig>(`preload/data/stages/${stageId}.json`)) ||
+    (await loadJson<StageConfig>('preload/data/stages/mainStage.json'))!;
+
+  const images = new Map<string, HTMLImageElement>();
+  const animateProps = new Map<string, AnimateAtlasAsset>();
+  const sparrowProps = new Map<string, SparrowAtlasAsset>();
+  const dir = config.directory || 'shared';
+
+  await Promise.all(
+    (config.props || []).map(async (prop) => {
+      if (!prop.assetPath || prop.assetPath.startsWith('#')) {
+        return;
+      }
+      const isDirect =
+        prop.assetPath.startsWith('/api/') ||
+        prop.assetPath.startsWith('/mods/') ||
+        prop.assetPath.startsWith('http');
+      const basePath = isDirect
+        ? prop.assetPath
+        : dir === 'week1' || dir === 'shared'
+          ? `shared/images/${prop.assetPath}`
+          : `${dir}/images/${prop.assetPath}`;
+
+      if (prop.animType === 'animateatlas') {
+        const atlas = await loadAnimateAtlas(basePath);
+        if (atlas) animateProps.set(prop.name, atlas);
+      } else if (prop.animType === 'packer') {
+        const pk = await loadPackerAtlas(basePath);
+        if (pk) sparrowProps.set(prop.name, pk);
+      } else if (prop.animations && prop.animations.length > 0) {
+        const sp = await loadSparrowAtlas(basePath);
+        if (sp) sparrowProps.set(prop.name, sp);
+      } else {
+        const img = await loadImage(`${basePath}.png`);
+        if (img) images.set(prop.name, img);
+      }
+    })
+  );
+
+  // Load running tankman sprite for Week 7 Stress / Tankman Battlefield
+  let tankmanKilledAtlas: SparrowAtlasAsset | null = null;
+  if (stageId === 'tankmanBattlefield' || stageId === 'tankmanBattlefieldErect') {
+    tankmanKilledAtlas = await loadSparrowAtlas('week7/images/tankmanKilled1');
+  }
+
+  const extraChars = new Map<string, LoadedCharacter>();
+  const extraAtlases = new Map<string, SparrowAtlasAsset>();
+  const extraImages = new Map<string, HTMLImageElement>();
+
+  if (stageId === 'sserafim') {
+    const [yunjin, chaewon, eunchae] = await Promise.all([
+      loadCharacter('sserafim-yunjin'),
+      loadCharacter('sserafim-chaewon'),
+      loadCharacter('sserafim-eunchae'),
+    ]);
+    if (yunjin) extraChars.set('yunjin', yunjin);
+    if (chaewon) extraChars.set('chaewon', chaewon);
+    if (eunchae) extraChars.set('eunchae', eunchae);
+  } else if (stageId === 'sansHall') {
+    const [cardodge, blasters, hallDark, battleBg, battleBox] = await Promise.all([
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/Cardodge')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/Gaster_blasterss')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/halldark.png')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/battleUI/bg.png')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/battleUI/battle.png')),
+    ]);
+    if (cardodge) extraAtlases.set('cardodge', cardodge);
+    if (blasters) extraAtlases.set('blasters', blasters);
+    if (hallDark) extraImages.set('hallDark', hallDark);
+    if (battleBg) extraImages.set('battleBg', battleBg);
+    if (battleBox) extraImages.set('battleBox', battleBox);
+  } else if (stageId === 'bendyChase') {
+    const [bfDark, bendyDark, hallwayDark, stairsBg, stairsImg] = await Promise.all([
+      loadCharacter('bf-chase-dark'),
+      loadCharacter('bendy-run-dark'),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/dark/Fuck_the_hallway_but_Dark')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/stairs/scrollingBG.png')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/stairs/stairs.png')),
+    ]);
+    if (bfDark) extraChars.set('bfDark', bfDark);
+    if (bendyDark) extraChars.set('bendyDark', bendyDark);
+    if (hallwayDark) extraAtlases.set('hallwayDark', hallwayDark);
+    if (stairsBg) extraImages.set('stairsBg', stairsBg);
+    if (stairsImg) extraImages.set('stairs', stairsImg);
+  }
+
+  return {
+    id: stageId,
+    config,
+    images,
+    animateProps,
+    sparrowProps,
+    tankmanKilledAtlas,
+    extraChars,
+    extraAtlases,
+    extraImages,
+  };
+}
+
+export async function loadSongData(
+  songId: string,
+  difficulty = 'normal',
+  variation = 'default',
+  catalogEntry?: SongCatalogEntry
+): Promise<ParsedChart> {
+  // Handle Local Bundled Mods (e.g. Babs Sneed)
+  if (catalogEntry?.localMod) {
+    const lm = catalogEntry.localMod;
+    const raw = await loadJson<LegacyFNFChartRaw>(`${lm.baseUrl}/${lm.chartPath}`);
+    if (!raw || !raw.song) {
+      throw new Error(`Could not load local mod chart for "${catalogEntry.name}"`);
+    }
+    const parsed = parseLegacyFNFChart(raw, difficulty);
+    parsed.songId = catalogEntry.id;
+    parsed.songName = catalogEntry.name;
+    parsed.artist = catalogEntry.artist;
+    if (lm.opponentIdOverride) parsed.opponentId = lm.opponentIdOverride;
+    if (lm.playerIdOverride) parsed.playerId = lm.playerIdOverride;
+    if (lm.girlfriendIdOverride) parsed.girlfriendId = lm.girlfriendIdOverride;
+    parsed.stageId = lm.stageIdOverride || catalogEntry.stageId || parsed.stageId;
+    parsed.instUrl = `${lm.baseUrl}/${lm.instPath}`;
+    if (lm.voicesPath) {
+      parsed.playerVocalsUrl = `${lm.baseUrl}/${lm.voicesPath}`;
+    }
+    parsed.opponentColor = catalogEntry.opponentColor;
+    parsed.playerColor = catalogEntry.playerColor;
+    return parsed;
+  }
+
+  // Handle Classic & Indie Cross / VsDave / Spamtrack GitHub Mods
+  if (catalogEntry?.githubMod) {
+    const mod = catalogEntry.githubMod;
+    const diffSuffix = difficulty === 'normal' ? '' : `-${difficulty}`;
+    const candidateChart = resolveGithubModUrl(
+      mod.repo,
+      mod.branch,
+      `${mod.chartBasePath}${diffSuffix}.json`
+    );
+    const fallbackChart = resolveGithubModUrl(mod.repo, mod.branch, `${mod.chartBasePath}.json`);
+    const hardFallbackChart = resolveGithubModUrl(mod.repo, mod.branch, `${mod.chartBasePath}-hard.json`);
+    const raw =
+      (await loadJson<LegacyFNFChartRaw>(candidateChart)) ||
+      (await loadJson<LegacyFNFChartRaw>(fallbackChart)) ||
+      (await loadJson<LegacyFNFChartRaw>(hardFallbackChart));
+
+    if (!raw || !raw.song) {
+      throw new Error(`Could not load GitHub mod chart for "${catalogEntry.name}"`);
+    }
+
+    const parsed = parseLegacyFNFChart(raw, difficulty, {
+      indieCrossDataJump: mod.indieCrossDataJump,
+    });
+    parsed.songId = catalogEntry.id;
+    parsed.songName = catalogEntry.name;
+    parsed.artist = catalogEntry.artist;
+    parsed.opponentId = mod.opponentIdOverride || parsed.opponentId;
+    if (mod.playerIdOverride) parsed.playerId = mod.playerIdOverride;
+    if (mod.girlfriendIdOverride) {
+      parsed.girlfriendId = mod.girlfriendIdOverride;
+    } else if (parsed.girlfriendId === parsed.opponentId && parsed.opponentId !== 'gf') {
+      parsed.girlfriendId = 'gf';
+    }
+    parsed.stageId = mod.stageIdOverride || catalogEntry.stageId || parsed.stageId;
+    if (mod.keyCountOverride) parsed.keyCount = mod.keyCountOverride;
+    parsed.instUrl = resolveGithubModUrl(mod.repo, mod.branch, mod.instPath);
+    if (mod.voicesPath) {
+      parsed.playerVocalsUrl = resolveGithubModUrl(mod.repo, mod.branch, mod.voicesPath);
+    }
+    parsed.opponentColor = catalogEntry.opponentColor;
+    parsed.playerColor = catalogEntry.playerColor;
+    return parsed;
+  }
+
+  // Handle Official V-Slice Songs (including Erect / Nightmare ["NIGHT"], Pico Mix ["-pico"], BF Mix, and Spaghetti Collab)
+  const effectiveVar = resolveEffectiveVariation(difficulty, variation);
+  const suffix = effectiveVar && effectiveVar !== 'default' ? `-${effectiveVar}` : '';
+  const metaPath = `preload/data/songs/${songId}/${songId}-metadata${suffix}.json`;
+  const chartPath = `preload/data/songs/${songId}/${songId}-chart${suffix}.json`;
+
+  const [meta, chart] = await Promise.all([
+    loadJson<VSliceMetadataRaw>(metaPath).then(
+      (m) => m || loadJson<VSliceMetadataRaw>(`preload/data/songs/${songId}/${songId}-metadata.json`)
+    ),
+    loadJson<VSliceChartRaw>(chartPath).then(
+      (c) => c || loadJson<VSliceChartRaw>(`preload/data/songs/${songId}/${songId}-chart.json`)
+    ),
+  ]);
+
+  if (!meta || !chart) {
+    throw new Error(`Could not load chart data for "${songId}"`);
+  }
+
+  const parsed = parseVSliceChart(songId, meta, chart, difficulty, effectiveVar);
+  if (catalogEntry?.cutsceneId) {
+    parsed.cutsceneId = catalogEntry.cutsceneId;
+  }
+  return parsed;
+}

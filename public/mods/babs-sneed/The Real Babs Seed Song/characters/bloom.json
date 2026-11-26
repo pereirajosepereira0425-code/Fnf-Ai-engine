@@ -1,0 +1,89 @@
+{
+	"animations": [
+		{
+			"loop": false,
+			"offsets": [
+				19,
+				6
+			],
+			"fps": 24,
+			"anim": "singLEFT",
+			"indices": [],
+			"name": "bloom left"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				7,
+				-6
+			],
+			"fps": 24,
+			"anim": "singDOWN",
+			"indices": [],
+			"name": "bloom down"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				-6,
+				6
+			],
+			"fps": 24,
+			"anim": "singUP",
+			"indices": [],
+			"name": "bloom up"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				-11,
+				3
+			],
+			"fps": 24,
+			"anim": "singRIGHT",
+			"indices": [],
+			"name": "bloom right"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				0,
+				0
+			],
+			"fps": 24,
+			"anim": "danceRight",
+			"indices": [],
+			"name": "bloom idle"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				0,
+				0
+			],
+			"fps": 24,
+			"anim": "danceLeft",
+			"indices": [],
+			"name": "bloom idle"
+		}
+	],
+	"no_antialiasing": false,
+	"image": "characters/bloom",
+	"position": [
+		0,
+		0
+	],
+	"healthicon": "bloom",
+	"flip_x": true,
+	"healthbar_colors": [
+		255,
+		204,
+		51
+	],
+	"camera_position": [
+		30,
+		0
+	],
+	"sing_duration": 3.5,
+	"scale": 1
+}

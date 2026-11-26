@@ -1,0 +1,6 @@
+{
+  "name": "Funkin' Forge Engine",
+  "description": "A custom HTML5 Canvas & Web Audio Friday Night Funkin' rhythm engine powered by official FunkinCrew/funkin.assets charts, characters, stages, and audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

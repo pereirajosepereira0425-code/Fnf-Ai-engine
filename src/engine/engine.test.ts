@@ -1,0 +1,390 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  computeAccuracy,
+  computeRank,
+  evaluateConductor,
+  judgeNoteTiming,
+} from './conductor';
+import {
+  parseLegacyFNFChart,
+  parseVSliceChart,
+  serializeToVSliceChart,
+} from './chartParser';
+import { getFramesByPrefix, parsePackerTxt, parseSparrowXml } from './sparrowParser';
+import {
+  computeCameraFocusTarget,
+  computeEffectiveSongTimeMs,
+  computeParallaxScreenCoord,
+  expandNotesToKeyCount,
+  getContainedRect,
+  getKeyLaneSpecs,
+  getStrumlineMetrics,
+  mapCanvasXToLane,
+  mapStripXToLane,
+  pickStagePropFrames,
+  psychTopLeftToBottomCenter,
+  resolveTargetKeyCount,
+  selectDancerPropAnimName,
+  selectSchoolFreaksAnim,
+  shouldFlipCharacter,
+} from './inputUtils';
+import { resolveEffectiveVariation, resolveIconId } from './assetLoader';
+import { SONGS_CATALOG } from './songsCatalog';
+
+test('Conductor timing calculates beats, steps, and BPM changes accurately', () => {
+  const snap0 = evaluateConductor(0, [{ t: 0, b: 0, bpm: 120 }]);
+  assert.equal(snap0.bpm, 120);
+  assert.equal(snap0.crochetMs, 500);
+  assert.equal(snap0.stepCrochetMs, 125);
+  assert.equal(snap0.curBeat, 0);
+
+  const snapMid = evaluateConductor(1500, [{ t: 0, b: 0, bpm: 120 }]);
+  assert.equal(snapMid.curBeat, 3);
+  assert.equal(snapMid.curStep, 12);
+
+  // BPM change at 2000ms (beat 4) from 120 to 240 BPM (crochet = 250ms)
+  const snapAfterChange = evaluateConductor(2500, [
+    { t: 0, b: 0, bpm: 120 },
+    { t: 2000, b: 4, bpm: 240 },
+  ]);
+  assert.equal(snapAfterChange.bpm, 240);
+  assert.equal(snapAfterChange.curBeat, 6);
+});
+
+test('Judgement timing windows classify sick, good, bad, shit, and miss', () => {
+  assert.equal(judgeNoteTiming(12).rating, 'sick');
+  assert.equal(judgeNoteTiming(45).rating, 'sick');
+  assert.equal(judgeNoteTiming(70).rating, 'good');
+  assert.equal(judgeNoteTiming(110).rating, 'bad');
+  assert.equal(judgeNoteTiming(150).rating, 'shit');
+  assert.equal(judgeNoteTiming(170).rating, 'miss');
+
+  assert.equal(computeAccuracy({ sick: 10, good: 0, bad: 0, shit: 0, misses: 0 }), 100);
+  assert.equal(computeRank(100, 0), 'S+');
+  assert.equal(computeRank(95, 1), 'S');
+  assert.equal(computeRank(86, 2), 'A');
+});
+
+test('V-Slice chart parser loads real Bopeebo chart from public/fnf', () => {
+  const metaPath = path.join(
+    process.cwd(),
+    'public/fnf/preload/data/songs/bopeebo/bopeebo-metadata.json'
+  );
+  const chartPath = path.join(
+    process.cwd(),
+    'public/fnf/preload/data/songs/bopeebo/bopeebo-chart.json'
+  );
+  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  const chartRaw = JSON.parse(fs.readFileSync(chartPath, 'utf8'));
+
+  const parsed = parseVSliceChart('bopeebo', meta, chartRaw, 'normal');
+  assert.equal(parsed.songName, 'Bopeebo');
+  assert.equal(parsed.bpm, 100);
+  assert.equal(parsed.stageId, 'mainStage');
+  assert.equal(parsed.keyCount, 4);
+  assert.ok(parsed.notes.length > 50);
+  assert.ok(parsed.notes.some((n) => n.isPlayer));
+  assert.ok(parsed.notes.some((n) => !n.isPlayer));
+
+  const roundtrip = serializeToVSliceChart(parsed);
+  assert.equal(roundtrip.metadata.songName, 'Bopeebo');
+  assert.equal(roundtrip.chart.notes?.normal?.length, parsed.notes.length);
+});
+
+test('Legacy FNF chart parser maps mustHitSection lanes & Indie Cross special notes properly', () => {
+  const legacy = parseLegacyFNFChart({
+    song: {
+      song: 'Test Song',
+      bpm: 150,
+      speed: 2.2,
+      notes: [
+        {
+          mustHitSection: true,
+          sectionNotes: [
+            [0, 0, 0],
+            [400, 4, 200],
+          ],
+        },
+        {
+          mustHitSection: false,
+          sectionNotes: [
+            [1600, 1, 0], // Opponent down (since mustHitSection = false)
+            [2000, 6, 0], // Player up (since mustHitSection = false & lane >= 4)
+          ],
+        },
+      ],
+    },
+  });
+
+  assert.equal(legacy.notes.length, 4);
+  assert.equal(legacy.notes[0].isPlayer, true);
+  assert.equal(legacy.notes[0].direction, 0);
+  assert.equal(legacy.notes[1].isPlayer, false);
+  assert.equal(legacy.notes[1].direction, 0);
+  assert.equal(legacy.notes[2].isPlayer, false);
+  assert.equal(legacy.notes[2].direction, 1);
+  assert.equal(legacy.notes[3].isPlayer, true);
+  assert.equal(legacy.notes[3].direction, 2);
+
+  // Indie Cross rawNum >= 8 dataJump mapping (0..3 player, 4..7 opponent, 8+ special)
+  const ic = parseLegacyFNFChart(
+    {
+      song: {
+        song: 'Whoopee',
+        bpm: 135,
+        notes: [
+          {
+            mustHitSection: true,
+            sectionNotes: [
+              [500, 8, 0], // icType 1 -> blue_bone
+              [900, 16, 0], // icType 2 -> orange_bone
+              [1300, 24, 0], // icType 3 -> ink
+            ],
+          },
+        ],
+      },
+    },
+    'hard',
+    { indieCrossDataJump: true }
+  );
+  assert.equal(ic.notes.length, 3);
+  assert.equal(ic.notes[0].kind, 'blue_bone');
+  assert.equal(ic.notes[1].kind, 'orange_bone');
+  assert.equal(ic.notes[2].kind, 'ink');
+});
+
+test('Sparrow XML and Packer TXT parsers parse spritesheet frames accurately', () => {
+  const xmlPath = path.join(process.cwd(), 'public/fnf/preload/images/NOTE_assets.xml');
+  const xml = fs.readFileSync(xmlPath, 'utf8');
+  const frames = parseSparrowXml(xml);
+  assert.ok(frames.length > 20);
+  const purple = getFramesByPrefix(frames, 'purple instance 1');
+  assert.ok(purple.length >= 1);
+  assert.ok(purple[0].width > 50);
+
+  const packerSample = `
+trees0000 = 10 20 120 240
+trees0001 = 134 20 120 240
+  `;
+  const packerFrames = parsePackerTxt(packerSample);
+  assert.equal(packerFrames.length, 2);
+  assert.equal(packerFrames[0].name, 'trees0000');
+  assert.equal(packerFrames[1].x, 134);
+  assert.equal(packerFrames[1].height, 240);
+});
+
+test('shouldFlipCharacter faces BF left toward opponent and opponent right toward BF', () => {
+  assert.equal(shouldFlipCharacter(true, true), false);
+  assert.equal(shouldFlipCharacter(false, true), true);
+  assert.equal(shouldFlipCharacter(false, false), false);
+  assert.equal(shouldFlipCharacter(false, undefined), false);
+  assert.equal(shouldFlipCharacter(true, false), true);
+});
+
+test('Touch coordinate mapping & Leather multi-key 4K/6K/7K/9K expansion work accurately', () => {
+  const rect = getContainedRect(390, 844, 1280, 720);
+  assert.equal(rect.width, 390);
+  assert.ok(Math.abs(rect.height - 219.375) < 0.1);
+  assert.ok(rect.y > 300);
+
+  assert.equal(mapCanvasXToLane(849, 1280, false, 4, true), 0);
+  assert.equal(mapCanvasXToLane(1185, 1280, false, 4, true), 3);
+
+  assert.equal(mapStripXToLane(10, 0, 400, 4), 0);
+  assert.equal(mapStripXToLane(390, 0, 400, 4), 3);
+  assert.equal(mapStripXToLane(200, 0, 450, 9), 4);
+  assert.equal(getKeyLaneSpecs(9).length, 9);
+
+  const expanded = expandNotesToKeyCount(
+    [
+      {
+        id: '1',
+        timeMs: 1000,
+        lane: 0,
+        direction: 0,
+        isPlayer: true,
+        sustainLengthMs: 0,
+        hit: false,
+        missed: false,
+        sustainProgressMs: 0,
+        holding: false,
+        sustainCompleted: false,
+      },
+      {
+        id: '2',
+        timeMs: 1200,
+        lane: 7,
+        direction: 3,
+        isPlayer: false,
+        sustainLengthMs: 0,
+        hit: false,
+        missed: false,
+        sustainProgressMs: 0,
+        holding: false,
+        sustainCompleted: false,
+      },
+    ],
+    9
+  );
+  assert.ok(expanded[0].isPlayer && expanded[0].lane >= 0 && expanded[0].lane < 9);
+  assert.ok(!expanded[1].isPlayer && expanded[1].lane >= 9 && expanded[1].lane < 18);
+});
+
+test('NIGHT difficulty, Pico Mix, cutscenes, Babs Sneed, Indie Cross & Spamtracks catalog checks', () => {
+  assert.equal(resolveEffectiveVariation('nightmare', 'default'), 'erect');
+  assert.equal(resolveEffectiveVariation('erect', 'default'), 'erect');
+  assert.equal(resolveEffectiveVariation('hard', 'pico'), 'pico');
+
+  assert.equal(resolveIconId('pico-playable'), 'pico');
+  assert.equal(resolveIconId('sserafim-kazuha'), 'kazuha');
+  assert.equal(resolveIconId('sserafim-sakura'), 'sakura');
+  assert.equal(resolveIconId('babs'), 'babs');
+  assert.equal(resolveIconId('cuphead'), 'cuphead');
+  assert.equal(resolveIconId('bambi-unfair'), 'bambi');
+
+  const sh6 = parseLegacyFNFChart({ song: { song: 'Kaio', bpm: 170, mania: 1, notes: [] } });
+  const sh7 = parseLegacyFNFChart({ song: { song: 'Astral', bpm: 170, mania: 2, notes: [] } });
+  const sh9 = parseLegacyFNFChart({ song: { song: 'GodEater', bpm: 200, mania: 3, notes: [] } });
+  assert.equal(sh6.keyCount, 6);
+  assert.equal(sh7.keyCount, 7);
+  assert.equal(sh9.keyCount, 9);
+
+  const bopeebo = SONGS_CATALOG.find((s) => s.id === 'bopeebo');
+  assert.ok(bopeebo?.difficulties.includes('nightmare'));
+  assert.ok(bopeebo?.variations.includes('pico'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'spaghetti' && s.category === 'collab'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'roses' && s.cutsceneId === 'roses'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'stress' && s.cutsceneId === 'stress'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === '2hot' && s.cutsceneId === '2hot'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'blazin' && s.stageId === 'phillyBlazin'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'babs-sneed' && s.localMod && s.iconConfig?.url));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'whoopee' && s.iconConfig?.type === 'sparrow'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'unfairness' && s.iconConfig?.type === 'grid'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'thearchy' && s.iconConfig?.type === 'url'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'ballistic' && s.githubMod?.repo === 'FirePlayz132/FnfVsWhittyV2'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'god-eater' && s.githubMod?.keyCountOverride === 9));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'madness' && s.githubMod?.repo === 'FirePlayz132/FnfVsTricky'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'headache' && s.githubMod?.repo === 'Superman60201/garcello'));
+
+  // 9K strumline stays cleanly within 1280px bounds with clear center gap
+  const m9 = getStrumlineMetrics(9, 1280, false);
+  const oppRightEdge = m9.opponentBaseX + 8 * m9.spacing;
+  const plrRightEdge = m9.playerBaseX + 8 * m9.spacing;
+  assert.ok(m9.opponentBaseX >= 50);
+  assert.ok(plrRightEdge <= 1230);
+  assert.ok(m9.playerBaseX - oppRightEdge > 350);
+
+  // Camera focus keeps Darnell & Pico framed on phillyStreets even when focusing BF/Pico
+  const camPhillyBf = computeCameraFocusTarget({
+    target: 'bf',
+    stageId: 'phillyStreets',
+    stageZoom: 0.77,
+    bfPos: [2151, 1228],
+    dadPos: [920, 1310],
+    gfPos: [1453, 1100],
+    bfOff: [-350, -100],
+    dadOff: [500, -100],
+  });
+  const camLeft = camPhillyBf.x - 1280 / (2 * 0.77);
+  assert.ok(camLeft < 920 - 100);
+
+  // Wide sserafim stage frames Kazuha, GF, and Sakura inside diner without white gap
+  const camSserafim = computeCameraFocusTarget({
+    target: 'dad',
+    stageId: 'sserafim',
+    stageZoom: 0.5,
+    bfPos: [1530, 970],
+    dadPos: [70, 470],
+    gfPos: [938.5, 392],
+  });
+  assert.ok(camSserafim.x >= -100 && camSserafim.x <= 400);
+  assert.ok(camSserafim.y <= 300);
+});
+
+test('Multi-key preservation, audio latency sync, Psych alignment, Week 6 Roses/trees, Alt Animation, and Indie Cross stages', () => {
+  // User 6K/7K/9K selection applies to 4K songs; native multi-key charts override user lower keyCount
+  assert.equal(resolveTargetKeyCount(4, 6), 6);
+  assert.equal(resolveTargetKeyCount(4, 9), 9);
+  assert.equal(resolveTargetKeyCount(undefined, 7), 7);
+  assert.equal(resolveTargetKeyCount(9, 4), 9);
+  assert.equal(resolveTargetKeyCount(6, 4), 6);
+
+  // Audio latency compensation holds cleanly before startAudioTimeSec and subtracts outputLatencySec
+  assert.equal(computeEffectiveSongTimeMs(0, 10.0, 10.015, 1, 0.03), 0);
+  const syncedMs = computeEffectiveSongTimeMs(0, 10.515, 10.015, 1, 0.03);
+  assert.ok(Math.abs(syncedMs - 470) < 0.001);
+
+  // Psych top-left to bottom-center conversion (Bloom 149x181 at [991.75, 202] -> [1066, 383])
+  assert.deepEqual(psychTopLeftToBottomCenter(991.75, 202, 149, 181), [1066, 383]);
+
+  // Week 6 Roses selects scared background girls, Senpai uses smiling girls
+  assert.equal(selectSchoolFreaksAnim('roses').isScared, true);
+  assert.equal(selectSchoolFreaksAnim('roses').leftPrefix, 'BG fangirls dissuaded');
+  assert.equal(selectSchoolFreaksAnim('senpai').isScared, false);
+  assert.equal(selectSchoolFreaksAnim('senpai').leftPrefix, 'BG girls group');
+
+  // Prefix-less packer sheets (like weebTrees) still return frameIndices slice
+  const fakePacker = Array.from({ length: 20 }, (_, i) => ({ name: `tree_${i}` }));
+  const picked = pickStagePropFrames(fakePacker, undefined, [0, 1, 2, 18]);
+  assert.deepEqual(picked.map((f) => f.name), ['tree_0', 'tree_1', 'tree_2', 'tree_18']);
+
+  // Legacy Psych section altAnim / note kind "Alt Animation" normalizes to 'alt'
+  const babsAltChart = parseLegacyFNFChart({
+    song: {
+      song: 'Babs Sneed',
+      bpm: 135,
+      notes: [
+        { mustHitSection: false, altAnim: true, sectionNotes: [[1000, 0, 0]] },
+        { mustHitSection: false, altAnim: false, sectionNotes: [[1500, 1, 0, 'Alt Animation']] },
+      ],
+    },
+  });
+  assert.equal(babsAltChart.notes[0].kind, 'alt');
+  assert.equal(babsAltChart.notes[1].kind, 'alt');
+
+  // Indie Cross Nightmare Run (Hard-only) & Burning In Hell stage mappings
+  const nmRun = SONGS_CATALOG.find((s) => s.id === 'nightmare-run');
+  assert.equal(nmRun?.stageId, 'bendyChase');
+  assert.deepEqual(nmRun?.difficulties, ['hard']);
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'burning-in-hell' && s.stageId === 'sansHall'));
+
+  // Vs. Whitty songs assign standing GF holding speaker (gf-whitty)
+  for (const id of ['lo-fight', 'overhead', 'ballistic']) {
+    const entry = SONGS_CATALOG.find((s) => s.id === id);
+    assert.equal(entry?.githubMod?.girlfriendIdOverride, 'gf-whitty');
+  }
+});
+
+test('Flixel parallax projection, limoDancer left/right alternation, and babsBackyard focus', () => {
+  // scroll=1 matches (world - (cam - vp/(2*z)))*z identically
+  const sx1 = computeParallaxScreenCoord(400, 750, 0.9, 1.0, 1280);
+  const expected1 = (400 - (750 - 1280 / (2 * 0.9))) * 0.9;
+  assert.ok(Math.abs(sx1 - expected1) < 0.001);
+
+  // scroll=0.1 limoSunset stays anchored near left edge (-53.9px) instead of shifting +460px right
+  const sunsetX = computeParallaxScreenCoord(-120, 750, 0.9, 0.1, 1280);
+  assert.ok(sunsetX < 0 && sunsetX > -120);
+
+  // limoDancer alternates danceLeft (even beats) and danceRight (odd beats)
+  const dancerAnims = [{ name: 'danceLeft' }, { name: 'danceRight' }];
+  assert.equal(selectDancerPropAnimName(dancerAnims, 0, 'satin-panties'), 'danceLeft');
+  assert.equal(selectDancerPropAnimName(dancerAnims, 1, 'satin-panties'), 'danceRight');
+  assert.equal(selectDancerPropAnimName(dancerAnims, 2, 'high'), 'danceLeft');
+  assert.equal(selectDancerPropAnimName(dancerAnims, 3, 'milf'), 'danceRight');
+
+  // babsBackyard focus frames Babs cleanly above bottom edge
+  const camBabs = computeCameraFocusTarget({
+    target: 'dad',
+    stageId: 'babsBackyard',
+    stageZoom: 0.78,
+    bfPos: [1066, 383],
+    dadPos: [426, 806],
+    gfPos: [942, 340],
+  });
+  const babsFootY = computeParallaxScreenCoord(806, camBabs.y, 0.78, 1.1, 720);
+  assert.ok(babsFootY > 600 && babsFootY < 710);
+});
+

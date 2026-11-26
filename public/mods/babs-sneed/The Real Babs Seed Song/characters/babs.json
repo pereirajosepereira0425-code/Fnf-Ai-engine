@@ -1,0 +1,111 @@
+{
+	"animations": [
+		{
+			"loop": false,
+			"offsets": [
+				25,
+				4
+			],
+			"fps": 24,
+			"anim": "singLEFT",
+			"indices": [],
+			"name": "babs left"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				-1,
+				-13
+			],
+			"fps": 24,
+			"anim": "singDOWN",
+			"indices": [],
+			"name": "babs down"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				3,
+				50
+			],
+			"fps": 24,
+			"anim": "singUP",
+			"indices": [],
+			"name": "babs up"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				-43,
+				5
+			],
+			"fps": 24,
+			"anim": "singRIGHT",
+			"indices": [],
+			"name": "babs right"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				0,
+				0
+			],
+			"fps": 24,
+			"anim": "danceLeft",
+			"indices": [],
+			"name": "babs idle"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				0,
+				0
+			],
+			"fps": 24,
+			"anim": "danceRight",
+			"indices": [],
+			"name": "babs idle"
+		},
+		{
+			"loop": false,
+			"offsets": [
+				615,
+				174
+			],
+			"anim": "goback",
+			"fps": 24,
+			"name": "babs goback",
+			"indices": []
+		},
+		{
+			"loop": false,
+			"offsets": [
+				235,
+				184
+			],
+			"anim": "jumpin",
+			"fps": 24,
+			"name": "babs jumpin",
+			"indices": []
+		}
+	],
+	"no_antialiasing": false,
+	"image": "characters/babs",
+	"position": [
+		0,
+		0
+	],
+	"healthicon": "babs",
+	"flip_x": false,
+	"healthbar_colors": [
+		255,
+		102,
+		102
+	],
+	"camera_position": [
+		30,
+		0
+	],
+	"sing_duration": 3.5,
+	"scale": 1
+}

@@ -1,0 +1,433 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { getKeyLaneSpecs, mapStripXToLane } from '../engine/inputUtils';
+import type {
+  KeybindPreset,
+  KeyCount,
+  NoteDirection,
+  PlayStats,
+  TouchControlsMode,
+  TouchLayoutMode,
+} from '../engine/types';
+import { Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+
+interface GameViewportProps {
+  canvasRef: React.RefObject<HTMLCanvasElement | null>;
+  songName: string;
+  difficulty: string;
+  stats: PlayStats;
+  muted: boolean;
+  botplay: boolean;
+  noFail: boolean;
+  playbackRate: number;
+  keyCount: KeyCount;
+  keybindPreset: KeybindPreset;
+  touchControls: TouchControlsMode;
+  touchLayout: TouchLayoutMode;
+  judgementCounter: boolean;
+  onToggleMute: () => void;
+  onPause: () => void;
+  onRestart: () => void;
+  onPressLane: (laneIdx: number) => void;
+  onReleaseLane: (laneIdx: number) => void;
+  onTriggerDodge?: () => void;
+}
+
+function formatTime(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function ArrowIcon({ dir, color, diamond }: { dir: NoteDirection; color: string; diamond?: boolean }) {
+  if (diamond) {
+    return (
+      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M12 2L22 12L12 22L2 12Z" fill={color} stroke="#0b0914" strokeWidth="2" />
+      </svg>
+    );
+  }
+  const rotate = dir === 0 ? 180 : dir === 1 ? 90 : dir === 2 ? -90 : 0;
+  return (
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      style={{ transform: `rotate(${rotate}deg)` }}
+    >
+      <path
+        d="M4 9H13V4L21 12L13 20V15H4V9Z"
+        fill={color}
+        stroke="#0b0914"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
+export function GameViewport({
+  canvasRef,
+  songName,
+  difficulty,
+  stats,
+  muted,
+  botplay,
+  noFail,
+  playbackRate,
+  keyCount,
+  keybindPreset,
+  touchControls,
+  touchLayout,
+  judgementCounter,
+  onToggleMute,
+  onPause,
+  onRestart,
+  onPressLane,
+  onReleaseLane,
+  onTriggerDodge,
+}: GameViewportProps) {
+  const progressPct =
+    stats.durationMs > 0 ? Math.min(100, Math.max(0, (stats.songTimeMs / stats.durationMs) * 100)) : 0;
+
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const padStripRef = useRef<HTMLDivElement | null>(null);
+  const activePointersRef = useRef<Map<number, number>>(new Map());
+  const [pressedLanes, setPressedLanes] = useState<boolean[]>(() => new Array(9).fill(false));
+  const [isAutoTouchEnv, setIsAutoTouchEnv] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return (
+      window.innerWidth < 900 ||
+      window.matchMedia('(pointer: coarse)').matches ||
+      navigator.maxTouchPoints > 0
+    );
+  });
+
+  useEffect(() => {
+    const check = () => {
+      setIsAutoTouchEnv(
+        window.innerWidth < 900 ||
+          window.matchMedia('(pointer: coarse)').matches ||
+          navigator.maxTouchPoints > 0
+      );
+    };
+    window.addEventListener('resize', check);
+    return () => window.removeEventListener('resize', check);
+  }, []);
+
+  useEffect(() => {
+    canvasRef.current?.focus();
+  }, [canvasRef]);
+
+  const showTouchPads =
+    touchControls === 'always' || (touchControls === 'auto' && isAutoTouchEnv);
+
+  const laneSpecs = useMemo(() => getKeyLaneSpecs(keyCount, keybindPreset), [keyCount, keybindPreset]);
+
+  const syncPressedLanes = () => {
+    const next = new Array(9).fill(false);
+    for (const lane of activePointersRef.current.values()) {
+      if (lane >= 0 && lane < keyCount) next[lane] = true;
+    }
+    setPressedLanes(next);
+  };
+
+  const handleStripPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const el = padStripRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const lane = mapStripXToLane(e.clientX, rect.left, rect.width, keyCount);
+    if (lane === null) return;
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore synthetic events
+    }
+    activePointersRef.current.set(e.pointerId, lane);
+    syncPressedLanes();
+    onPressLane(lane);
+  };
+
+  const handleStripPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activePointersRef.current.has(e.pointerId)) return;
+    const el = padStripRef.current;
+    if (!el) return;
+    const prevLane = activePointersRef.current.get(e.pointerId);
+    const rect = el.getBoundingClientRect();
+    const nextLane = mapStripXToLane(e.clientX, rect.left, rect.width, keyCount);
+    if (nextLane !== prevLane) {
+      if (nextLane === null) {
+        activePointersRef.current.delete(e.pointerId);
+      } else {
+        activePointersRef.current.set(e.pointerId, nextLane);
+      }
+      if (prevLane !== undefined && prevLane >= 0) {
+        const stillHeld = Array.from(activePointersRef.current.values()).includes(prevLane);
+        if (!stillHeld) onReleaseLane(prevLane);
+      }
+      if (nextLane !== null) {
+        onPressLane(nextLane);
+      }
+      syncPressedLanes();
+    }
+  };
+
+  const handleStripPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activePointersRef.current.has(e.pointerId)) return;
+    const prevLane = activePointersRef.current.get(e.pointerId);
+    activePointersRef.current.delete(e.pointerId);
+    if (prevLane !== undefined && prevLane >= 0) {
+      const stillHeld = Array.from(activePointersRef.current.values()).includes(prevLane);
+      if (!stillHeld) onReleaseLane(prevLane);
+    }
+    syncPressedLanes();
+  };
+
+  return (
+    <div
+      ref={rootRef}
+      className="relative w-full h-full bg-[#0e0b16] overflow-hidden select-none touch-none"
+    >
+      {/* Isolated Canvas (supports direct tap/slide on notes & receptors too!) */}
+      <canvas
+        ref={canvasRef}
+        data-testid="game-canvas"
+        tabIndex={0}
+        className="w-full h-full object-contain block outline-none touch-none"
+      />
+
+      {/* Pointer-transparent HUD Overlay */}
+      <div className="fixed inset-0 z-30 pointer-events-none flex flex-col justify-between p-3 sm:p-4 md:p-5">
+        {/* Top Row: Compact Song Progress (top-left) + Utility Icons (top-right) */}
+        <div className="flex items-start justify-between gap-2 sm:gap-4">
+          <div className="flex flex-col gap-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-bold text-white hud-stroke-sm">
+              <span className="truncate max-w-[140px] sm:max-w-none">{songName}</span>
+              <span aria-hidden="true">·</span>
+              <span className="capitalize text-[#31b0d1]">{difficulty}</span>
+              {keyCount > 4 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#c24b99]">{keyCount}K</span>
+                </>
+              )}
+              {Math.abs(playbackRate - 1) > 0.01 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#f9cf51]">{playbackRate.toFixed(2)}x</span>
+                </>
+              )}
+              {botplay && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#f9cf51]">BOT</span>
+                </>
+              )}
+              {noFail && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-[#28d07d]">NO-FAIL</span>
+                </>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <div className="w-24 sm:w-36 h-1.5 rounded-full bg-black/70 overflow-hidden border border-white/15">
+                <div
+                  className="w-full h-full bg-[#ff2a6d] origin-left"
+                  style={{ transform: `scaleX(${progressPct / 100})` }}
+                />
+              </div>
+              <span className="font-mono-num text-[10px] sm:text-[11px] font-bold text-slate-200 hud-stroke-sm">
+                {formatTime(stats.songTimeMs)} / {formatTime(stats.durationMs)}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onToggleMute();
+              }}
+              aria-label={muted ? 'Unmute Audio' : 'Mute Audio'}
+              title="Mute [M]"
+              className="w-11 h-11 md:w-9 md:h-9 rounded-lg bg-[#161224]/90 border border-white/15 flex items-center justify-center text-white hover:bg-[#251e3a] transition-colors cursor-pointer"
+            >
+              {muted ? <VolumeX className="w-4 h-4 text-[#ff5c8a]" /> : <Volume2 className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onRestart();
+              }}
+              aria-label="Restart Song"
+              title="Restart [R]"
+              className="w-11 h-11 md:w-9 md:h-9 rounded-lg bg-[#161224]/90 border border-white/15 flex items-center justify-center text-white hover:bg-[#251e3a] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+            </button>
+
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={(e) => {
+                e.currentTarget.blur();
+                onPause();
+              }}
+              aria-label="Pause Game"
+              title="Pause [Esc / P]"
+              className="w-11 h-11 md:w-9 md:h-9 rounded-lg bg-[#161224]/90 border border-white/15 flex items-center justify-center text-white hover:bg-[#251e3a] transition-colors cursor-pointer"
+            >
+              <Pause className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Optional P-Slice / Universe Judgement Counter */}
+        {judgementCounter && (
+          <div className="hidden sm:flex flex-col gap-0.5 self-start my-auto font-mono-num text-[11px] font-bold hud-stroke-sm">
+            <span className="text-[#31b0d1]">SICK: {stats.sick}</span>
+            <span className="text-[#28d07d]">GOOD: {stats.good}</span>
+            <span className="text-[#f9cf51]">BAD: {stats.bad}</span>
+            <span className="text-orange-400">SHIT: {stats.shit}</span>
+            <span className="text-[#ff2a6d]">MISS: {stats.misses}</span>
+          </div>
+        )}
+
+        {/* Sans Bullet / Bone Attack Dodge Button (visible during Indie Cross warnings) */}
+        {stats.sansDodgeActive && onTriggerDodge && (
+          <div className="self-center my-auto pointer-events-auto">
+            <button
+              type="button"
+              data-testid="sans-dodge-btn"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                onTriggerDodge();
+              }}
+              onClick={onTriggerDodge}
+              className="px-6 py-3 rounded-2xl border-2 border-[#f9cf51] bg-[#ff2a6d]/90 text-white font-display text-sm sm:text-base font-extrabold shadow-[0_0_25px_rgba(255,42,109,0.75)] hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+            >
+              ⚡ DODGE! [SPACE]
+            </button>
+          </div>
+        )}
+
+        {/* Bottom HUD Score Strip + Classic Mobile Touch Hit Pads */}
+        <div className="flex flex-col items-center gap-2 pb-0.5">
+          <div
+            data-testid="hud-score-bar"
+            className={`flex flex-wrap items-center justify-center gap-x-2.5 sm:gap-x-4 gap-y-0.5 text-[11px] sm:text-xs md:text-sm font-bold text-white hud-stroke-sm font-mono-num ${
+              showTouchPads && touchLayout === 'funkyfriday' ? 'mb-16 sm:mb-20' : ''
+            }`}
+          >
+            <span>Score: {Math.round(stats.score).toLocaleString()}</span>
+            <span aria-hidden="true">·</span>
+            <span>Misses: {stats.misses}</span>
+            <span aria-hidden="true">·</span>
+            <span>Acc: {stats.accuracy.toFixed(1)}%</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-[#f9cf51]">Rank: {stats.rank}</span>
+          </div>
+
+          {showTouchPads && touchLayout === 'pads' && (
+            <div
+              ref={padStripRef}
+              data-testid="mobile-touch-pads"
+              onPointerDown={handleStripPointerDown}
+              onPointerMove={handleStripPointerMove}
+              onPointerUp={handleStripPointerUp}
+              onPointerCancel={handleStripPointerUp}
+              className="pointer-events-auto w-full max-w-xl grid gap-1.5 sm:gap-2 px-1 pb-1 touch-none select-none"
+              style={{ gridTemplateColumns: `repeat(${keyCount}, minmax(0, 1fr))` }}
+            >
+              {laneSpecs.map((spec) => {
+                const isPressed = Boolean(pressedLanes[spec.laneIdx]);
+                return (
+                  <button
+                    key={spec.laneIdx}
+                    type="button"
+                    data-testid={`touch-lane-${spec.laneIdx}`}
+                    aria-label={`Hit Lane ${spec.laneIdx + 1} (${spec.label})`}
+                    className={`min-h-[64px] sm:min-h-[72px] rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 transition-transform touch-none select-none cursor-pointer ${
+                      isPressed ? 'scale-95' : 'scale-100'
+                    }`}
+                    style={{
+                      borderColor: isPressed ? '#ffffff' : spec.color,
+                      backgroundColor: isPressed ? `${spec.color}66` : '#161224cc',
+                    }}
+                  >
+                    <ArrowIcon
+                      dir={spec.direction}
+                      color={isPressed ? '#ffffff' : spec.color}
+                      diamond={spec.isCenterDiamond}
+                    />
+                    <span className="text-[10px] font-mono-num font-bold text-slate-300 leading-none">
+                      {spec.keyHint}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Funky Friday Full-Screen Vertical Tap Columns Mode */}
+      {showTouchPads && touchLayout === 'funkyfriday' && (
+        <div
+          ref={padStripRef}
+          data-testid="funky-friday-columns"
+          onPointerDown={handleStripPointerDown}
+          onPointerMove={handleStripPointerMove}
+          onPointerUp={handleStripPointerUp}
+          onPointerCancel={handleStripPointerUp}
+          className="fixed inset-x-0 top-14 bottom-0 z-20 grid touch-none select-none pointer-events-auto"
+          style={{ gridTemplateColumns: `repeat(${keyCount}, minmax(0, 1fr))` }}
+        >
+          {laneSpecs.map((spec) => {
+            const isPressed = Boolean(pressedLanes[spec.laneIdx]);
+            return (
+              <div
+                key={spec.laneIdx}
+                data-testid={`ff-lane-${spec.laneIdx}`}
+                aria-label={`Funky Friday Lane ${spec.laneIdx + 1} (${spec.label})`}
+                className="relative h-full border-r last:border-r-0 border-white/10 flex flex-col justify-end items-center pb-3 transition-colors"
+                style={{
+                  background: isPressed
+                    ? `linear-gradient(to top, ${spec.color}66, ${spec.color}18 65%, transparent)`
+                    : 'linear-gradient(to top, rgba(16,12,28,0.34), rgba(16,12,28,0.04) 45%, transparent)',
+                }}
+              >
+                <div
+                  className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border-2 flex flex-col items-center justify-center gap-0.5 transition-transform ${
+                    isPressed ? 'scale-95' : 'scale-100'
+                  }`}
+                  style={{
+                    borderColor: isPressed ? '#ffffff' : `${spec.color}cc`,
+                    backgroundColor: isPressed ? `${spec.color}99` : '#110d1ccc',
+                  }}
+                >
+                  <ArrowIcon
+                    dir={spec.direction}
+                    color={isPressed ? '#ffffff' : spec.color}
+                    diamond={spec.isCenterDiamond}
+                  />
+                  <span className="text-[9px] font-mono-num font-bold text-slate-200 leading-none">
+                    {spec.keyHint}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
