@@ -25,15 +25,20 @@ import {
   buildKeyCodeMap,
   computeCameraFocusTarget,
   computeParallaxScreenCoord,
+  computeSeamlessHallwayScroll,
+  evaluateSansBoneDodgeResult,
   expandNotesToKeyCount,
   getContainedRect,
   getKeyLaneSpecs,
   getStrumlineMetrics,
+  isHazardMineKind,
   mapCanvasXToLane,
   MULTI_KEY_DIRECTIONS,
   pickStagePropFrames,
   resolveTargetKeyCount,
   selectDancerPropAnimName,
+  shouldBotplayTriggerCupAttack,
+  shouldDrawShaggySoloLegs,
   shouldFlipCharacter,
 } from './inputUtils';
 import { getFramesByPrefix } from './sparrowParser';
@@ -190,6 +195,15 @@ interface SharedGameplayAssets {
 const PHILLY_LIGHT_COLORS = ['#31a2fd', '#31fd8c', '#fb33f5', '#fd4531', '#fba633'];
 const BIH_DODGE_STEPS = new Set([160, 232, 912, 936, 1029, 1100, 1431, 1543, 1577]);
 const BIH_BLASTER_STEPS = new Set([405, 415, 430, 455, 481, 674, 684, 700, 710, 725, 735]);
+const BAD_TIME_BONE_STEPS = new Set([
+  32, 140, 268, 333, 528, 669, 720, 778, 832, 856, 941, 969, 1072, 1136, 1232, 1313, 1366, 1456,
+]);
+const BAD_TIME_BLUE_STEPS = new Set([140, 333, 669, 778, 856, 969, 1136, 1313, 1456]);
+const CUP_PEW_TECH_STEPS = new Set([452, 833, 1215]);
+const CUP_PEW_KNOCKOUT_STEPS = new Set([308, 465, 722, 820, 977, 1283, 1412]);
+const CUP_HADOKEN_KNOCKOUT_STEPS = new Set([142, 398, 501, 647, 772, 1598]);
+const CUP_ROUNDABOUT_STEPS = new Set([603, 912]);
+const CUP_PEW_DEVIL_STEPS = new Set([40, 208, 448, 800, 1232]);
 
 export class FnfGameLoop {
   private canvas: HTMLCanvasElement;
@@ -220,6 +234,7 @@ export class FnfGameLoop {
   private sserafimSinging: boolean[] = [false, false, false, false, false, false];
   private sserafimDarkAmt = 0;
   private sserafimCoverVisible = false;
+  private sserafimDoorVisible = false;
   private sserafimFlashAlpha = 0;
   private sserafimLightsAlpha = 0;
   private sserafimPulseActive = false;
@@ -232,15 +247,35 @@ export class FnfGameLoop {
   private spoonAnim = 'idle';
   private spoonAnimElapsedMs = 0;
 
-  // Indie Cross Nightmare Run & Burning In Hell mechanics
+  // Indie Cross Nightmare Run, Burning In Hell, Bad Time & Cuphead mechanics
   private nmHallwayLoopIdx = 0;
   private nmDarkMode = false;
   private nmStairsMode = false;
   private nmScrollOffset = 0;
   private sansBattleUI = false;
-  private sansDodgeWindow: { active: boolean; step: number; elapsedMs: number; deadlineMs: number; dodged: boolean } | null = null;
+  private utModeActive = false;
+  private utHeartX = 0;
+  private utHeartY = 0;
+  private utMoveKeys = { left: false, down: false, up: false, right: false };
+  private sansDodgeWindow: {
+    active: boolean;
+    step: number;
+    kind: 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout';
+    elapsedMs: number;
+    deadlineMs: number;
+    dodged: boolean;
+  } | null = null;
   private sansDodgeAnimMs = 0;
   private sansBlasters: Array<{ elapsedMs: number; y: number; side: number }> = [];
+  private cupCardPct = 0;
+  private cupPewActive = false;
+  private cupProjectiles: Array<{
+    type: 'pew' | 'hadoken' | 'roundabout' | 'laser';
+    elapsedMs: number;
+    x: number;
+    y: number;
+    returned: boolean;
+  }> = [];
 
   private assets: SharedGameplayAssets = {
     notesAtlas: null,
@@ -510,33 +545,54 @@ export class FnfGameLoop {
           ? `-${chart.variation}`
           : '';
     const instUrls = chart.instUrl
-      ? [chart.instUrl]
+      ? chart.songId === 'randomizer-mix'
+        ? Array.from(new Set([chart.instUrl, resolveFnfUrl('songs/bopeebo/Inst.mp3')]))
+        : [chart.instUrl]
       : Array.from(
           new Set([
             resolveFnfUrl(`songs/${chart.songId}/Inst${suffix}.mp3`),
             resolveFnfUrl(`songs/${chart.songId}/Inst.mp3`),
           ])
         );
-    const bfVocalUrls =
-      chart.songId === 'blazin'
+    const bfVocalUrls = chart.playerVocalsUrl
+      ? chart.songId === 'randomizer-mix'
+        ? Array.from(new Set([chart.playerVocalsUrl, resolveFnfUrl('songs/bopeebo/Voices-bf.mp3')]))
+        : [chart.playerVocalsUrl]
+      : chart.songId === 'blazin'
         ? []
-        : this.buildVocalCandidates(chart.playerVocalsId, suffix, chart.playerVocalsUrl);
-    const oppVocalUrls =
-      chart.songId === 'spaghetti' || chart.songId === 'blazin'
+        : this.buildVocalCandidates(chart.playerVocalsId, suffix);
+    const oppVocalUrls = chart.opponentVocalsUrl
+      ? chart.songId === 'randomizer-mix'
+        ? Array.from(new Set([chart.opponentVocalsUrl, resolveFnfUrl('songs/darnell/Voices-darnell.mp3')]))
+        : [chart.opponentVocalsUrl]
+      : chart.songId === 'spaghetti' || chart.songId === 'blazin'
         ? []
-        : !chart.opponentVocalsUrl && chart.opponentVocalsId === chart.playerVocalsId
+        : chart.opponentVocalsId === chart.playerVocalsId
           ? []
-          : chart.instUrl && !chart.opponentVocalsUrl
+          : chart.instUrl
             ? []
-            : this.buildVocalCandidates(chart.opponentVocalsId, suffix, chart.opponentVocalsUrl);
+            : this.buildVocalCandidates(chart.opponentVocalsId, suffix);
 
-    if (chart.stageId === 'sansHall') {
+    if (chart.stageId === 'sansHall' || chart.songId === 'randomizer-mix') {
       Promise.all([
         this.audio.preloadSfx('sansNotice', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/notice.ogg')),
         this.audio.preloadSfx('sansAttack', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/sansattack.ogg')),
         this.audio.preloadSfx('sansDodge', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/dodge.ogg')),
         this.audio.preloadSfx('readyGas', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/readygas.ogg')),
         this.audio.preloadSfx('shootGas', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/shootgas.ogg')),
+      ]).catch(() => {});
+    }
+
+    if (chart.stageId === 'cupField' || chart.stageId === 'devilHall' || chart.songId === 'randomizer-mix') {
+      Promise.all([
+        this.audio.preloadSfx('cupPew0', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/attacks/pea0.ogg')),
+        this.audio.preloadSfx('cupPew1', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/attacks/pea1.ogg')),
+        this.audio.preloadSfx('cupPew2', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/attacks/pea2.ogg')),
+        this.audio.preloadSfx('cupShoot', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/shoot.ogg')),
+        this.audio.preloadSfx('cupPreShoot', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/pre_shoot.ogg')),
+        this.audio.preloadSfx('cupDodge', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/dodge.ogg')),
+        this.audio.preloadSfx('cupParry', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/parry.ogg')),
+        this.audio.preloadSfx('cupHurt', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/hurt.ogg')),
       ]).catch(() => {});
     }
 
@@ -707,6 +763,7 @@ export class FnfGameLoop {
     this.sserafimSinging = [false, false, false, false, false, false];
     this.sserafimDarkAmt = 0;
     this.sserafimCoverVisible = false;
+    this.sserafimDoorVisible = false;
     this.sserafimFlashAlpha = 0;
     this.sserafimLightsAlpha = 0;
     this.sserafimPulseActive = false;
@@ -721,9 +778,16 @@ export class FnfGameLoop {
     this.nmStairsMode = false;
     this.nmScrollOffset = 0;
     this.sansBattleUI = false;
+    this.utModeActive = false;
+    this.utHeartX = 0;
+    this.utHeartY = 0;
+    this.utMoveKeys = { left: false, down: false, up: false, right: false };
     this.sansDodgeWindow = null;
     this.sansDodgeAnimMs = 0;
     this.sansBlasters = [];
+    this.cupCardPct = 0;
+    this.cupPewActive = false;
+    this.cupProjectiles = [];
     this.visualHealth = 1.0;
     this.audio.setPlaybackRate(this.settings.playbackRate || 1);
 
@@ -822,7 +886,7 @@ export class FnfGameLoop {
           this.render();
           const renderMs = performance.now() - r0;
           const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver;
-          this.renderCooldownMs = isAutomated ? Math.max(280, renderMs * 3) : renderMs > 10 ? 24 : 0;
+          this.renderCooldownMs = isAutomated ? Math.max(380, renderMs * 4) : renderMs > 10 ? 24 : 0;
         }
       }
       this.rafId = requestAnimationFrame(tick);
@@ -831,7 +895,7 @@ export class FnfGameLoop {
   }
 
   private isMineKind(kind?: string): boolean {
-    return kind === 'hurt' || kind === 'mine' || kind === 'blue_bone';
+    return isHazardMineKind(kind);
   }
 
   private resolveFightAnimation(kind: string, side: 'player' | 'opp'): string | null {
@@ -885,7 +949,7 @@ export class FnfGameLoop {
       if (this.audio.hasPlaybackStarted()) {
         this.songTimeMs = this.audio.getCurrentTimeMs();
       } else {
-        this.songTimeMs = Math.max(0, this.songTimeMs);
+        this.songTimeMs = Math.max(0, this.songTimeMs + dtMs);
       }
     }
 
@@ -970,8 +1034,29 @@ export class FnfGameLoop {
             if (!this.sserafimSinging[0] && !this.sserafimSinging[1] && !this.sserafimSinging[2] && !this.sserafimSinging[3]) {
               this.triggerCharacterAnim(actor, anim, 440);
             }
+          } else if (note.kind === 'alt') {
+            const altName = `${SING_ANIMS[note.direction]}-alt`;
+            const gfHasAlt = this.gfChar.loaded?.config.animations.some((a) => a.name === altName);
+            const oppHasAlt = actor.loaded?.config.animations.some((a) => a.name === altName);
+            if (gfHasAlt && (!oppHasAlt || this.stage?.id === 'babsBackyard')) {
+              this.triggerCharacterAnim(this.gfChar, altName, 460);
+            } else {
+              this.triggerCharacterAnim(actor, oppHasAlt ? altName : SING_ANIMS[note.direction], 440);
+            }
           } else {
             this.triggerCharacterAnim(actor, SING_ANIMS[note.direction], 440);
+          }
+
+          if (this.cupPewActive && (this.stage?.id === 'cupField' || this.stage?.id === 'devilHall' || this.chart.songId === 'randomizer-mix')) {
+            this.cupProjectiles.push({
+              type: 'pew',
+              elapsedMs: 0,
+              x: 420,
+              y: 660,
+              returned: false,
+            });
+            const pewKey = `cupPew${Math.floor(Math.random() * 3)}`;
+            this.audio.playSfx(pewKey, 0.35);
           }
 
           if (note.sustainLengthMs > 0) {
@@ -1054,29 +1139,103 @@ export class FnfGameLoop {
     this.spoonAnimElapsedMs += dtMs;
 
     if (this.stage?.id === 'bendyChase') {
-      this.nmScrollOffset = (this.nmScrollOffset + dt * 950) % 2400;
+      const scrollRes = computeSeamlessHallwayScroll(this.nmScrollOffset, dt * 1150, 2400);
+      this.nmScrollOffset = scrollRes.offset;
+      if (scrollRes.wrapped) {
+        this.nmHallwayLoopIdx = (this.nmHallwayLoopIdx + 1) % 5;
+      }
     }
 
-    // Update Indie Cross Sans dodge alert window & auto-dodge cleanly under Botplay!
+    // Update Indie Cross Sans / Blue & Orange Bone / Cuphead Hadoken & Roundabout dodge window
     if (this.sansDodgeWindow && this.sansDodgeWindow.active) {
       this.sansDodgeWindow.elapsedMs += dtMs;
-      if (this.settings.botplay && !this.sansDodgeWindow.dodged && this.sansDodgeWindow.elapsedMs >= 160) {
+      if (
+        this.settings.botplay &&
+        !this.sansDodgeWindow.dodged &&
+        this.sansDodgeWindow.elapsedMs >= 140 &&
+        this.sansDodgeWindow.kind !== 'blue'
+      ) {
         this.triggerDodge();
       } else if (this.sansDodgeWindow.elapsedMs >= this.sansDodgeWindow.deadlineMs) {
-        if (!this.sansDodgeWindow.dodged) {
-          this.audio.playSfx('sansAttack', 0.85);
-          this.stats.health = clampHealth(this.stats.health - 0.55);
+        const res = evaluateSansBoneDodgeResult(this.sansDodgeWindow.kind, this.sansDodgeWindow.dodged);
+        if (res === 'hit') {
+          this.audio.playSfx(this.sansDodgeWindow.kind === 'hadoken' || this.sansDodgeWindow.kind === 'roundabout' ? 'cupHurt' : 'sansAttack', 0.85);
+          this.stats.health = clampHealth(this.stats.health - 0.48);
           this.stats.misses++;
           this.stats.combo = 0;
-          this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.55);
+          this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.52);
           this.triggerCharacterAnim(this.bfChar, 'singDOWNmiss', 450);
+        } else if (res === 'safe') {
+          this.stats.score += 250;
         }
         this.sansDodgeWindow = null;
         this.stats.sansDodgeActive = false;
+        this.stats.sansDodgeKind = undefined;
       }
     } else {
       this.stats.sansDodgeActive = false;
+      this.stats.sansDodgeKind = undefined;
     }
+
+    // Undertale Heart Movement & Blaster Auto-Evade during UT Combat sections
+    if (this.utModeActive) {
+      const heartSpeed = 280 * dt;
+      if (this.settings.botplay) {
+        // Steer soul safely away from any active blaster row
+        let dangerY = 0;
+        for (const b of this.sansBlasters) {
+          const blasterLocalY = ((b.y - 315) / 170) * 70;
+          if (Math.abs(blasterLocalY - this.utHeartY) < 42) {
+            dangerY += this.utHeartY >= blasterLocalY ? 1 : -1;
+          }
+        }
+        const targetY = dangerY !== 0 ? (this.utHeartY > 0 ? -55 : 55) : Math.sin(this.songTimeMs * 0.003) * 28;
+        const targetX = Math.cos(this.songTimeMs * 0.0022) * 85;
+        this.utHeartX += (targetX - this.utHeartX) * Math.min(1, dt * 7);
+        this.utHeartY += (targetY - this.utHeartY) * Math.min(1, dt * 8);
+      } else {
+        if (this.utMoveKeys.left) this.utHeartX -= heartSpeed;
+        if (this.utMoveKeys.right) this.utHeartX += heartSpeed;
+        if (this.utMoveKeys.up) this.utHeartY -= heartSpeed;
+        if (this.utMoveKeys.down) this.utHeartY += heartSpeed;
+      }
+      this.utHeartX = Math.max(-210, Math.min(210, this.utHeartX));
+      this.utHeartY = Math.max(-75, Math.min(75, this.utHeartY));
+    }
+
+    // Cuphead Pew Drain + Card Meter Auto-Attack (Botplay) & Projectile Update
+    if (this.cupPewActive) {
+      this.stats.health = clampHealth(this.stats.health - dt * 0.045);
+    }
+    if (this.settings.botplay && shouldBotplayTriggerCupAttack(this.cupPewActive, this.cupCardPct)) {
+      this.triggerCupAttack();
+    }
+    for (let i = this.cupProjectiles.length - 1; i >= 0; i--) {
+      const pr = this.cupProjectiles[i];
+      pr.elapsedMs += dtMs;
+      if (pr.type === 'pew') {
+        pr.x += dt * 1500;
+        if (pr.x > 1350 || pr.elapsedMs > 900) this.cupProjectiles.splice(i, 1);
+      } else if (pr.type === 'hadoken') {
+        pr.x += dt * 1200;
+        if (pr.x > 1400 || pr.elapsedMs > 1100) this.cupProjectiles.splice(i, 1);
+      } else if (pr.type === 'roundabout') {
+        const half = 680;
+        if (pr.elapsedMs < half) {
+          pr.x += dt * 1350;
+        } else {
+          pr.x -= dt * 1550;
+          if (!pr.returned) {
+            pr.returned = true;
+            this.openDodgeWindow(0, 'roundabout', 620);
+          }
+        }
+        if (pr.elapsedMs > 1550 || pr.x < -120) this.cupProjectiles.splice(i, 1);
+      } else if (pr.elapsedMs > 850) {
+        this.cupProjectiles.splice(i, 1);
+      }
+    }
+
     if (this.sansDodgeAnimMs > 0) {
       this.sansDodgeAnimMs = Math.max(0, this.sansDodgeAnimMs - dtMs);
     }
@@ -1086,6 +1245,10 @@ export class FnfGameLoop {
         this.sansBlasters.splice(i, 1);
       }
     }
+
+    this.stats.cupCardPct = Math.min(100, Math.round(this.cupCardPct));
+    this.stats.cupAttackActive = this.cupCardPct >= 100;
+    this.stats.utModeActive = this.utModeActive;
 
     const camLerp = 1 - Math.exp(-dt * 4.5);
     this.camX += (this.camTargetX - this.camX) * camLerp;
@@ -1420,13 +1583,30 @@ export class FnfGameLoop {
       }
     }
 
+  private openDodgeWindow(
+    step: number,
+    kind: 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout',
+    deadlineMs?: number
+  ): void {
+    const crochetMs = (60 / (this.chart?.bpm || 170)) * 1000;
+    this.sansDodgeWindow = {
+      active: true,
+      step,
+      kind,
+      elapsedMs: 0,
+      deadlineMs: deadlineMs ?? Math.max(580, crochetMs * 2.1),
+      dodged: false,
+    };
+    this.stats.sansDodgeActive = true;
+    this.stats.sansDodgeKind = kind;
+    this.audio.playSfx(kind === 'hadoken' || kind === 'roundabout' ? 'cupPreShoot' : 'sansNotice', 0.8);
+    this.onStatsUpdate({ ...this.stats });
+  }
+
   private onStepHit(step: number): void {
     const songId = (this.chart?.songId || '').toLowerCase();
-    // Nightmare Run hallway loops + dark switches + diagonal stairs section
+    // Nightmare Run dark switches + diagonal stairs section (loop wrapping happens seamlessly in update)
     if (this.stage?.id === 'bendyChase') {
-      if (step % 16 === 0) {
-        this.nmHallwayLoopIdx = (this.nmHallwayLoopIdx + 1) % 5;
-      }
       const inDark =
         (step >= 411 && step < 475) ||
         (step >= 539 && step < 667) ||
@@ -1437,22 +1617,20 @@ export class FnfGameLoop {
       this.nmStairsMode = step >= 768 && step < 1024;
     }
 
-    // Burning In Hell & Sansational Dodge Alarms + Gaster Blasters + Battle UI
-    if (this.stage?.id === 'sansHall' && (songId === 'burning-in-hell' || songId === 'sansational')) {
+    // Burning In Hell, Sansational & Bad Time Mechanics
+    if (this.stage?.id === 'sansHall') {
       if (songId === 'burning-in-hell') {
-        this.sansBattleUI = (step >= 378 && step <= 895) || (step >= 1149 && step <= 1408);
+        const nextBattle = (step >= 378 && step <= 895) || (step >= 1149 && step <= 1408);
+        if (nextBattle && !this.sansBattleUI) {
+          this.camBaseZoom = 0.56;
+        } else if (!nextBattle && this.sansBattleUI) {
+          this.camBaseZoom = this.stageDefaultZoom;
+        }
+        this.sansBattleUI = nextBattle;
+        this.utModeActive = (step >= 400 && step <= 508) || (step >= 662 && step <= 762);
+
         if (BIH_DODGE_STEPS.has(step) && (!this.sansDodgeWindow || !this.sansDodgeWindow.active)) {
-          const crochetMs = (60 / (this.chart?.bpm || 170)) * 1000;
-          this.sansDodgeWindow = {
-            active: true,
-            step,
-            elapsedMs: 0,
-            deadlineMs: Math.max(580, crochetMs * 2.1),
-            dodged: false,
-          };
-          this.stats.sansDodgeActive = true;
-          this.audio.playSfx('sansNotice', 0.8);
-          this.onStatsUpdate({ ...this.stats });
+          this.openDodgeWindow(step, 'sans');
         }
         if (BIH_BLASTER_STEPS.has(step)) {
           this.audio.playSfx('readyGas', 0.7);
@@ -1466,18 +1644,48 @@ export class FnfGameLoop {
             this.triggerCharacterAnim(this.bfChar, 'dodge', 420);
           }
         }
+      } else if (songId === 'bad-time') {
+        if (BAD_TIME_BONE_STEPS.has(step) && (!this.sansDodgeWindow || !this.sansDodgeWindow.active)) {
+          const boneKind = BAD_TIME_BLUE_STEPS.has(step) ? 'blue' : 'orange';
+          this.openDodgeWindow(step, boneKind);
+        }
+        if (step % 48 === 24) {
+          this.audio.playSfx('readyGas', 0.65);
+          this.sansBlasters.push({
+            elapsedMs: 0,
+            y: 250 + (step % 3) * 70,
+            side: step % 2 === 0 ? 1 : -1,
+          });
+        }
       } else if (songId === 'sansational' && step === 560 && !this.sansDodgeWindow?.active) {
-        const crochetMs = (60 / (this.chart?.bpm || 145)) * 1000;
-        this.sansDodgeWindow = {
-          active: true,
-          step,
-          elapsedMs: 0,
-          deadlineMs: Math.max(600, crochetMs * 2.1),
-          dodged: false,
-        };
-        this.stats.sansDodgeActive = true;
-        this.audio.playSfx('sansNotice', 0.8);
-        this.onStatsUpdate({ ...this.stats });
+        this.openDodgeWindow(step, 'sans');
+      }
+    }
+
+    // Cuphead Week (Technicolor Tussle, Knockout, Devil's Gambit) Pew/Hadoken/Roundabout mechanics
+    if (this.stage?.id === 'cupField' || this.stage?.id === 'devilHall') {
+      if (
+        (songId === 'technicolor-tussle' && CUP_PEW_TECH_STEPS.has(step)) ||
+        (songId === 'knockout' && CUP_PEW_KNOCKOUT_STEPS.has(step)) ||
+        (songId === 'devils-gambit' && CUP_PEW_DEVIL_STEPS.has(step))
+      ) {
+        this.cupPewActive = true;
+        this.triggerCharacterAnim(this.oppChar, 'attack1', 550);
+      }
+      if (songId === 'knockout' && CUP_HADOKEN_KNOCKOUT_STEPS.has(step)) {
+        this.triggerCharacterAnim(this.oppChar, 'attack2', 520);
+        this.cupProjectiles.push({ type: 'hadoken', elapsedMs: 0, x: 380, y: 635, returned: false });
+        this.openDodgeWindow(step, 'hadoken');
+      }
+      if (songId === 'knockout' && CUP_ROUNDABOUT_STEPS.has(step)) {
+        this.triggerCharacterAnim(this.oppChar, 'roundAttack', 540);
+        this.cupProjectiles.push({ type: 'roundabout', elapsedMs: 0, x: 380, y: 645, returned: false });
+        this.openDodgeWindow(step, 'roundabout');
+      }
+      if (songId === 'devils-gambit' && step % 96 === 48) {
+        this.triggerCharacterAnim(this.oppChar, 'attack2', 520);
+        this.cupProjectiles.push({ type: 'hadoken', elapsedMs: 0, x: 380, y: 635, returned: false });
+        this.openDodgeWindow(step, 'hadoken');
       }
     }
   }
@@ -1486,16 +1694,60 @@ export class FnfGameLoop {
     if (this.gameState !== 'playing') return;
     this.sansDodgeAnimMs = 460;
     this.triggerCharacterAnim(this.bfChar, 'dodge', 460);
-    this.audio.playSfx('sansDodge', 0.8);
+    this.audio.playSfx(this.stage?.id === 'cupField' || this.stage?.id === 'devilHall' ? 'cupDodge' : 'sansDodge', 0.8);
     if (this.sansDodgeWindow && this.sansDodgeWindow.active && !this.sansDodgeWindow.dodged) {
+      const dKind = this.sansDodgeWindow.kind;
+      const outcome = evaluateSansBoneDodgeResult(dKind, true);
       this.sansDodgeWindow.dodged = true;
-      this.audio.playSfx('sansAttack', 0.65);
-      this.stats.score += 350;
-      this.stats.health = clampHealth(this.stats.health + 0.08);
+      if (outcome === 'hit') {
+        this.audio.playSfx('sansAttack', 0.85);
+        this.stats.health = clampHealth(this.stats.health - 0.45);
+        this.stats.misses++;
+        this.stats.combo = 0;
+        this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.5);
+        this.triggerCharacterAnim(this.bfChar, 'singDOWNmiss', 450);
+      } else {
+        this.audio.playSfx(dKind === 'hadoken' || dKind === 'roundabout' ? 'cupShoot' : 'sansAttack', 0.65);
+        this.stats.score += 350;
+        this.stats.health = clampHealth(this.stats.health + 0.08);
+        if (dKind === 'hadoken') {
+          this.cupProjectiles = this.cupProjectiles.filter((p) => p.type !== 'hadoken');
+        } else if (dKind === 'roundabout') {
+          // Remove returning roundabouts once dodged; outgoing roundabouts still complete their return arc
+          this.cupProjectiles = this.cupProjectiles.filter((p) => !(p.type === 'roundabout' && p.returned));
+        }
+      }
       this.stats.sansDodgeActive = false;
+      this.stats.sansDodgeKind = undefined;
       this.sansDodgeWindow = null;
       this.onStatsUpdate({ ...this.stats });
     }
+  }
+
+  public triggerCupAttack(): void {
+    if (this.gameState !== 'playing') return;
+    if (this.cupCardPct < 100 && !(this.cupPewActive && this.cupCardPct >= 40)) return;
+    this.cupCardPct = 0;
+    this.cupPewActive = false;
+    this.cupProjectiles = [];
+    if (
+      this.sansDodgeWindow?.active &&
+      (this.sansDodgeWindow.kind === 'hadoken' || this.sansDodgeWindow.kind === 'roundabout')
+    ) {
+      this.sansDodgeWindow = null;
+      this.stats.sansDodgeActive = false;
+      this.stats.sansDodgeKind = undefined;
+    }
+    this.triggerCharacterAnim(this.bfChar, 'dodge', 480);
+    this.triggerCharacterAnim(this.oppChar, 'hit', 520);
+    this.audio.playSfx('cupParry', 0.72);
+    this.audio.playSfx('cupHurt', 0.78);
+    this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.35);
+    this.stats.score += 500;
+    this.stats.health = clampHealth(this.stats.health + 0.22);
+    this.stats.cupCardPct = 0;
+    this.stats.cupAttackActive = false;
+    this.onStatsUpdate({ ...this.stats });
   }
 
   private handleChartEvent(name: string, value: unknown): void {
@@ -1505,7 +1757,7 @@ export class FnfGameLoop {
       const target = typeof value === 'number' ? value : vObj.char ?? 0;
 
       if (this.stage.id === 'babsBackyard') {
-        this.camBaseZoom = target === 1 ? 0.78 : 1.12;
+        this.camBaseZoom = target === 1 ? 0.58 : 1.05;
       }
 
       if (target === -1 && typeof vObj.x === 'number' && typeof vObj.y === 'number') {
@@ -1578,8 +1830,23 @@ export class FnfGameLoop {
       this.sserafimLightsAlpha = this.sserafimPulseActive ? 0.85 : 0;
     } else if (name === 'sserafimKick' && value && typeof value === 'object') {
       const isFinal = Boolean((value as { final?: boolean }).final);
+      if (isFinal) {
+        this.sserafimDoorVisible = true;
+      }
       this.yunjinChar.specialAnimUntilMs = 950;
       this.triggerCharacterAnim(this.yunjinChar, isFinal ? 'kick2' : 'kick1', 900);
+    } else if (name === 'TriggerRandomDodge' && value && typeof value === 'object') {
+      const kind = ((value as { kind?: string }).kind || 'sans') as 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout';
+      if (!this.sansDodgeWindow?.active) {
+        this.openDodgeWindow(0, kind, 720);
+      }
+    } else if (name === 'TriggerRandomCupShot' && value && typeof value === 'object') {
+      const type = ((value as { type?: string }).type || 'pew') as 'pew' | 'hadoken' | 'roundabout';
+      this.cupPewActive = true;
+      this.cupProjectiles.push({ type, elapsedMs: 0, x: 380, y: 635, returned: false });
+      if (type === 'hadoken' || type === 'roundabout') {
+        this.openDodgeWindow(0, type, 720);
+      }
     } else if (name === 'PlayAnimation' && value && typeof value === 'object') {
       const v = value as { anim?: string; target?: string };
       if (v.target === 'bf' && v.anim) {
@@ -1728,6 +1995,13 @@ export class FnfGameLoop {
     const isHeal = note.kind === 'heal' || note.kind === 'parry';
     this.stats.score += outcome.scoreDelta + (isHeal ? 175 : 0);
     this.stats.health = clampHealth(this.stats.health + outcome.healthDelta + (isHeal ? 0.18 : 0));
+    const cardGain = note.kind === 'parry' ? 25 : 6.5;
+    if (note.kind === 'parry') {
+      this.audio.playSfx('cupParry', 0.45);
+    }
+    this.cupCardPct = Math.min(100, this.cupCardPct + cardGain);
+    this.stats.cupCardPct = Math.round(this.cupCardPct);
+    this.stats.cupAttackActive = this.cupCardPct >= 100;
     this.stats.accuracy = computeAccuracy(this.stats);
     this.stats.rank = computeRank(this.stats.accuracy, this.stats.misses);
 
@@ -1901,8 +2175,14 @@ export class FnfGameLoop {
     const queue: DrawItem[] = [];
 
     for (const prop of this.stage.config.props || []) {
+      const isRosesFreaks =
+        prop.name === 'freaks' &&
+        (this.stage.id === 'school' || this.stage.id === 'schoolErect') &&
+        (this.chart?.songId || '').toLowerCase().includes('roses');
+
       if (this.stage.id === 'sserafim') {
         if (prop.name.endsWith('Cutscene')) continue;
+        if (prop.name === 'truckDoor' && !this.sserafimDoorVisible) continue;
         if (prop.name === 'solidCover' && !this.sserafimCoverVisible) continue;
         if (prop.name === 'fucker' && this.sserafimDarkAmt <= 0.1 && this.sserafimLightsAlpha <= 0.1) continue;
         if (
@@ -1914,7 +2194,7 @@ export class FnfGameLoop {
         ) {
           continue;
         }
-      } else if (prop.alpha === 0) {
+      } else if (prop.alpha === 0 && !isRosesFreaks) {
         continue;
       }
 
@@ -1944,7 +2224,9 @@ export class FnfGameLoop {
           const scY = prop.scale?.[1] ?? 1;
 
           ctx.save();
-          if (prop.alpha !== undefined && prop.alpha < 1) {
+          if (isRosesFreaks) {
+            ctx.globalAlpha = 1;
+          } else if (prop.alpha !== undefined && prop.alpha < 1) {
             ctx.globalAlpha = prop.alpha;
           }
           if (this.stage?.id === 'sserafim') {
@@ -1995,7 +2277,7 @@ export class FnfGameLoop {
           ctx.scale(scX, scY);
           if (prop.isPixel) ctx.imageSmoothingEnabled = false;
 
-          // Nightmare Run Dark Hallway & Stairs override
+          // Nightmare Run Dark Hallway & Stairs override (draws two seamless back-to-back tiles!)
           if (this.stage?.id === 'bendyChase' && prop.name === 'hallway') {
             if (this.nmStairsMode) {
               ctx.restore();
@@ -2008,7 +2290,10 @@ export class FnfGameLoop {
                 if (darkFrames.length > 0) {
                   const fIdx = Math.floor((Math.max(0, this.songTimeMs) / 1000) * 65) % darkFrames.length;
                   const df = { ...darkFrames[fIdx], frameX: 0, frameWidth: darkFrames[fIdx].width };
-                  drawSparrowFrame(ctx, darkHall.image, df, 0, 0, 1.15, 1, 'top-left', darkHall.sheetScale);
+                  const tileW = (df.width || 2400) * darkHall.sheetScale;
+                  const scrollX = -(this.nmScrollOffset % Math.max(1, tileW));
+                  drawSparrowFrame(ctx, darkHall.image, df, scrollX, 0, 1, 1, 'top-left', darkHall.sheetScale);
+                  drawSparrowFrame(ctx, darkHall.image, df, scrollX + tileW - 2, 0, 1, 1, 'top-left', darkHall.sheetScale);
                   ctx.restore();
                   return;
                 }
@@ -2084,14 +2369,26 @@ export class FnfGameLoop {
 
                 const frame = frames[fIdx];
                 if (this.stage?.id === 'bendyChase' && prop.name === 'hallway') {
-                  // Neutralize Fuck_the_hallway.xml frameX (-5505px) offset so the 6341px corridor stays centered & scrolls smoothly
+                  // Neutralize Fuck_the_hallway.xml frameX (-5505px) & draw seamless double tile so corridor never snaps Z-to-A
                   const neutralFrame = { ...frame, frameX: 0, frameWidth: frame.width };
-                  const scrollX = -((this.nmScrollOffset * 0.75) % 2400);
+                  const tileW = Math.max(1200, (neutralFrame.width || 2400) * sparrowProp.sheetScale);
+                  const scrollX = -(this.nmScrollOffset % tileW);
                   drawSparrowFrame(
                     ctx,
                     sparrowProp.image,
                     neutralFrame,
                     scrollX,
+                    0,
+                    1,
+                    1,
+                    'top-left',
+                    sparrowProp.sheetScale
+                  );
+                  drawSparrowFrame(
+                    ctx,
+                    sparrowProp.image,
+                    neutralFrame,
+                    scrollX + tileW - 2,
                     0,
                     1,
                     1,
@@ -2133,7 +2430,11 @@ export class FnfGameLoop {
                 }
                 ctx.drawImage(scaledEntry.canvas, 0, 0, scaledEntry.origW, scaledEntry.origH);
               } else {
-                const img = this.stage?.images.get(prop.name);
+                const sansSongId = (this.chart?.songId || '').toLowerCase();
+                let img = this.stage?.images.get(prop.name);
+                if (this.stage?.id === 'sansHall' && prop.name === 'hall' && sansSongId === 'burning-in-hell') {
+                  img = this.stage.extraImages?.get('hallDark') || img;
+                }
                 if (img) {
                   if (prop.name === 'lights') {
                     ctx.globalAlpha = this.phillyLightAlpha;
@@ -2153,15 +2454,142 @@ export class FnfGameLoop {
       });
     }
 
-    // Spaghetti (`sserafim`) ambient dark scrim behind spotlights
-    if (this.stage.id === 'sserafim' && this.sserafimDarkAmt > 0.01) {
+    // Spaghetti (`sserafim`) perspectiveFloor & drifting dust clouds + dark scrim
+    if (this.stage.id === 'sserafim') {
+      const floorImg = this.stage.extraImages?.get('floor');
+      if (floorImg) {
+        queue.push({
+          zIndex: 11,
+          draw: () => {
+            ctx.save();
+            ctx.translate(VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5);
+            ctx.scale(camZ, camZ);
+            ctx.translate(-1850 - camScrollX - VIRTUAL_WIDTH * 0.5, 415 - camScrollY - VIRTUAL_HEIGHT * 0.5);
+            ctx.drawImage(floorImg, 0, 0, 3800, 650);
+            ctx.restore();
+          },
+        });
+      }
+      const dustMid = this.stage.extraImages?.get('dustMid');
+      const dustBack = this.stage.extraImages?.get('dustBack');
+      if (dustMid || dustBack) {
+        queue.push({
+          zIndex: 350,
+          draw: () => {
+            const tSec = Math.max(0, this.songTimeMs) / 1000;
+            ctx.save();
+            ctx.globalAlpha = 0.28;
+            if (dustBack) {
+              const bx = ((tSec * 55) % VIRTUAL_WIDTH);
+              ctx.drawImage(dustBack, -bx, VIRTUAL_HEIGHT - 280, VIRTUAL_WIDTH, 280);
+              ctx.drawImage(dustBack, VIRTUAL_WIDTH - bx, VIRTUAL_HEIGHT - 280, VIRTUAL_WIDTH, 280);
+            }
+            if (dustMid) {
+              ctx.globalAlpha = 0.36;
+              const mx = ((tSec * 92) % VIRTUAL_WIDTH);
+              ctx.drawImage(dustMid, -mx, VIRTUAL_HEIGHT - 220, VIRTUAL_WIDTH, 220);
+              ctx.drawImage(dustMid, VIRTUAL_WIDTH - mx, VIRTUAL_HEIGHT - 220, VIRTUAL_WIDTH, 220);
+            }
+            ctx.restore();
+          },
+        });
+      }
+      if (this.sserafimDarkAmt > 0.01) {
+        queue.push({
+          zIndex: 25,
+          draw: () => {
+            ctx.save();
+            ctx.fillStyle = `rgba(0, 0, 0, ${this.sserafimDarkAmt.toFixed(3)})`;
+            ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            ctx.restore();
+          },
+        });
+      }
+    }
+
+    // Cuphead Knockout Storm Rain BG + Rain Layer + Cuphead Projectiles
+    if (this.stage.id === 'cupField' && (this.chart?.songId || '').toLowerCase() === 'knockout') {
+      const rn0 = this.stage.extraImages?.get('rn0');
+      const rn1 = this.stage.extraImages?.get('rn1');
+      const rn2 = this.stage.extraImages?.get('rn2');
+      if (rn0 || rn1 || rn2) {
+        queue.push({
+          zIndex: 22,
+          draw: () => {
+            ctx.save();
+            ctx.globalAlpha = 0.85;
+            if (rn0) ctx.drawImage(rn0, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            if (rn1) ctx.drawImage(rn1, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            if (rn2) ctx.drawImage(rn2, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            ctx.restore();
+          },
+        });
+      }
+      const cupRain = this.stage.extraAtlases?.get('cupRain');
+      if (cupRain) {
+        const rainFrames = getFramesByPrefix(cupRain.frames, 'RainFirstlayer instance 1');
+        if (rainFrames.length > 0) {
+          queue.push({
+            zIndex: 420,
+            draw: () => {
+              const fIdx = Math.floor((performance.now() / 40) % rainFrames.length);
+              ctx.save();
+              ctx.globalAlpha = 0.55;
+              drawSparrowFrame(
+                ctx,
+                cupRain.image,
+                rainFrames[fIdx],
+                VIRTUAL_WIDTH * 0.5,
+                VIRTUAL_HEIGHT * 0.5,
+                1.05,
+                1.05,
+                'center',
+                cupRain.sheetScale
+              );
+              ctx.restore();
+            },
+          });
+        }
+      }
+    }
+
+    if ((this.stage.id === 'cupField' || this.stage.id === 'devilHall' || this.chart?.songId === 'randomizer-mix') && this.cupProjectiles.length > 0) {
       queue.push({
-        zIndex: 25,
+        zIndex: 760,
         draw: () => {
-          ctx.save();
-          ctx.fillStyle = `rgba(0, 0, 0, ${this.sserafimDarkAmt.toFixed(3)})`;
-          ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
-          ctx.restore();
+          for (const pr of this.cupProjectiles) {
+            const atlasKey =
+              pr.type === 'hadoken' ? 'cupHadoken' : pr.type === 'roundabout' ? 'cupRoundabout' : 'cupPew';
+            const atlas = this.stage?.extraAtlases?.get(atlasKey);
+            const prefix =
+              pr.type === 'hadoken'
+                ? 'Hadolen instance 1'
+                : pr.type === 'roundabout'
+                  ? 'Roundabout instance 1'
+                  : 'BulletFX_H-Tween_02 instance 1';
+            const frames = atlas ? getFramesByPrefix(atlas.frames, prefix) : [];
+            if (atlas && frames.length > 0) {
+              const fIdx = Math.floor((pr.elapsedMs / 42) % frames.length);
+              drawSparrowFrame(
+                ctx,
+                atlas.image,
+                frames[fIdx],
+                pr.x,
+                pr.y,
+                0.75,
+                0.75,
+                'center',
+                atlas.sheetScale
+              );
+            } else {
+              ctx.save();
+              ctx.fillStyle = pr.type === 'roundabout' ? '#38bdf8' : '#f43f5e';
+              ctx.beginPath();
+              ctx.arc(pr.x, pr.y, pr.type === 'pew' ? 10 : 24, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+            }
+          }
         },
       });
     }
@@ -2195,20 +2623,47 @@ export class FnfGameLoop {
       });
     }
 
-    // Indie Cross Sans Hall Battle UI & Dark Overlay
+    // Indie Cross Bad Time Animated Stage + Burning In Hell Battle UI + UT Heart Arena
+    if (this.stage.id === 'sansHall' && (this.chart?.songId || '').toLowerCase() === 'bad-time') {
+      const nmStageAtlas = this.stage.extraAtlases?.get('nmSansStage');
+      if (nmStageAtlas) {
+        const bgFrames = getFramesByPrefix(nmStageAtlas.frames, 'Normal instance 1');
+        if (bgFrames.length > 0) {
+          queue.push({
+            zIndex: 14,
+            draw: () => {
+              const fIdx = Math.floor((performance.now() / 42) % bgFrames.length);
+              drawSparrowFrame(
+                ctx,
+                nmStageAtlas.image,
+                bgFrames[fIdx],
+                VIRTUAL_WIDTH * 0.5,
+                VIRTUAL_HEIGHT * 0.5,
+                0.78,
+                0.78,
+                'center',
+                nmStageAtlas.sheetScale
+              );
+            },
+          });
+        }
+      }
+    }
+
     if (this.stage.id === 'sansHall' && this.sansBattleUI) {
       const hallDark = this.stage.extraImages?.get('hallDark');
       const battleBg = this.stage.extraImages?.get('battleBg');
       const battleBox = this.stage.extraImages?.get('battleBox');
+      const heartImg = this.stage.extraImages?.get('heart');
       queue.push({
         zIndex: 25,
         draw: () => {
           ctx.save();
           if (hallDark) {
-            ctx.globalAlpha = 0.88;
+            ctx.globalAlpha = 0.92;
             ctx.drawImage(hallDark, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
           } else {
-            ctx.fillStyle = 'rgba(0, 0, 0, 0.72)';
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.82)';
             ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
           }
           if (battleBg) {
@@ -2216,10 +2671,25 @@ export class FnfGameLoop {
             ctx.drawImage(battleBg, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
           }
           if (battleBox) {
-            const bw = Math.min(920, battleBox.width * 0.75);
-            const bh = Math.min(280, battleBox.height * 0.75);
-            ctx.globalAlpha = 0.95;
-            ctx.drawImage(battleBox, (VIRTUAL_WIDTH - bw) * 0.5, VIRTUAL_HEIGHT - bh - 120, bw, bh);
+            const bw = Math.min(820, battleBox.width * 0.72);
+            const bh = Math.min(250, battleBox.height * 0.72);
+            const bx = (VIRTUAL_WIDTH - bw) * 0.5;
+            const by = VIRTUAL_HEIGHT - bh - 125;
+            ctx.globalAlpha = 0.98;
+            ctx.drawImage(battleBox, bx, by, bw, bh);
+
+            if (this.utModeActive) {
+              const hx = VIRTUAL_WIDTH * 0.5 + this.utHeartX;
+              const hy = by + bh * 0.5 + this.utHeartY;
+              if (heartImg) {
+                ctx.drawImage(heartImg, hx - 16, hy - 16, 32, 32);
+              } else {
+                ctx.fillStyle = '#ef4444';
+                ctx.beginPath();
+                ctx.arc(hx, hy, 12, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
           }
           ctx.restore();
         },
@@ -2375,16 +2845,20 @@ export class FnfGameLoop {
       const oppRuntime: CharacterRuntime =
         this.stage.id === 'bendyChase' && this.nmDarkMode && this.stage.extraChars?.get('bendyDark')
           ? { ...this.oppChar, loaded: this.stage.extraChars.get('bendyDark')! }
-          : this.oppChar;
+          : this.stage.id === 'sansHall' && this.sansBattleUI && this.stage.extraChars?.get('sansbattle')
+            ? { ...this.oppChar, loaded: this.stage.extraChars.get('sansbattle')! }
+            : this.oppChar;
       const chaseOppPos: [number, number] =
         this.stage.id === 'bendyChase'
           ? [
               oppRenderSlot.position[0] + (1 - Math.min(1, this.visualHealth / 2)) * 165,
               oppRenderSlot.position[1] + Math.sin(this.songTimeMs * 0.015) * 14,
             ]
-          : oppRenderSlot.position;
+          : this.stage.id === 'sansHall' && this.sansBattleUI
+            ? [VIRTUAL_WIDTH * 0.5, 420]
+            : oppRenderSlot.position;
       queue.push({
-        zIndex: oppRenderSlot.zIndex ?? 200,
+        zIndex: this.stage.id === 'sansHall' && this.sansBattleUI ? 220 : oppRenderSlot.zIndex ?? 200,
         draw: () =>
           this.drawWorldCharacter(
             ctx,
@@ -2407,16 +2881,20 @@ export class FnfGameLoop {
       const bfRuntime: CharacterRuntime =
         this.stage.id === 'bendyChase' && this.nmDarkMode && this.stage.extraChars?.get('bfDark')
           ? { ...this.bfChar, loaded: this.stage.extraChars.get('bfDark')! }
-          : this.bfChar;
+          : this.stage.id === 'sansHall' && this.sansBattleUI && this.stage.extraChars?.get('charabattle')
+            ? { ...this.bfChar, loaded: this.stage.extraChars.get('charabattle')! }
+            : this.bfChar;
       const chaseBfPos: [number, number] =
         this.stage.id === 'bendyChase'
           ? [
               chars.bf.position[0] - (1 - Math.min(1, this.visualHealth / 2)) * 90,
               chars.bf.position[1] + Math.sin(this.songTimeMs * 0.015 + 1.2) * 11,
             ]
-          : chars.bf.position;
+          : this.stage.id === 'sansHall' && this.sansBattleUI
+            ? [VIRTUAL_WIDTH * 0.5, 760]
+            : chars.bf.position;
       queue.push({
-        zIndex: chars.bf.zIndex ?? 300,
+        zIndex: this.stage.id === 'sansHall' && this.sansBattleUI ? 310 : chars.bf.zIndex ?? 300,
         draw: () =>
           this.drawWorldCharacter(
             ctx,
@@ -2435,8 +2913,8 @@ export class FnfGameLoop {
       });
     }
 
-    // Indie Cross Sans Gaster Blasters & Dodge Warning / Action
-    if (this.stage.id === 'sansHall') {
+    // Indie Cross Sans Gaster Blasters & Dodge Warning / Action (Blue vs Orange Bones + Cardodge!)
+    if (this.stage.id === 'sansHall' || this.sansBlasters.length > 0 || this.sansDodgeWindow?.active || this.sansDodgeAnimMs > 0) {
       const blastersAtlas = this.stage.extraAtlases?.get('blasters');
       if (blastersAtlas && this.sansBlasters.length > 0) {
         const blasterFrames = getFramesByPrefix(blastersAtlas.frames, 'fefe instance 1');
@@ -2461,28 +2939,61 @@ export class FnfGameLoop {
         }
       }
 
+      const bonesAtlas = this.stage.extraAtlases?.get('bones');
       const carDodgeAtlas = this.stage.extraAtlases?.get('cardodge');
-      if (carDodgeAtlas && (this.sansDodgeWindow?.active || this.sansDodgeAnimMs > 0)) {
-        const prefix = this.sansDodgeAnimMs > 0 ? 'Dodge instance 1' : 'Alarm instance 1';
-        const cdFrames = getFramesByPrefix(carDodgeAtlas.frames, prefix);
-        if (cdFrames.length > 0) {
-          queue.push({
-            zIndex: 860,
-            draw: () => {
-              const fIdx = Math.floor((performance.now() / 42) % cdFrames.length);
-              drawSparrowFrame(
-                ctx,
-                carDodgeAtlas.image,
-                cdFrames[fIdx],
-                VIRTUAL_WIDTH * 0.5,
-                VIRTUAL_HEIGHT * 0.44,
-                0.85,
-                0.85,
-                'center',
-                carDodgeAtlas.sheetScale
-              );
-            },
-          });
+      if (this.sansDodgeWindow?.active || this.sansDodgeAnimMs > 0) {
+        const dKind = this.sansDodgeWindow?.kind || 'sans';
+        if (bonesAtlas && (dKind === 'blue' || dKind === 'orange')) {
+          const bPrefix =
+            dKind === 'blue'
+              ? this.sansDodgeWindow && this.sansDodgeWindow.elapsedMs > 280
+                ? 'Bones boi instance 1'
+                : 'AlarmBlue instance 1'
+              : this.sansDodgeWindow && this.sansDodgeWindow.elapsedMs > 280
+                ? 'Bones Orange instance 1'
+                : 'AlarmOrange instance 1';
+          const boneFrames = getFramesByPrefix(bonesAtlas.frames, bPrefix);
+          if (boneFrames.length > 0) {
+            queue.push({
+              zIndex: 865,
+              draw: () => {
+                const fIdx = Math.floor((performance.now() / 42) % boneFrames.length);
+                drawSparrowFrame(
+                  ctx,
+                  bonesAtlas.image,
+                  boneFrames[fIdx],
+                  VIRTUAL_WIDTH * 0.5,
+                  VIRTUAL_HEIGHT * 0.48,
+                  0.85,
+                  0.85,
+                  'center',
+                  bonesAtlas.sheetScale
+                );
+              },
+            });
+          }
+        } else if (carDodgeAtlas) {
+          const prefix = this.sansDodgeAnimMs > 0 ? 'Dodge instance 1' : 'Alarm instance 1';
+          const cdFrames = getFramesByPrefix(carDodgeAtlas.frames, prefix);
+          if (cdFrames.length > 0) {
+            queue.push({
+              zIndex: 860,
+              draw: () => {
+                const fIdx = Math.floor((performance.now() / 42) % cdFrames.length);
+                drawSparrowFrame(
+                  ctx,
+                  carDodgeAtlas.image,
+                  cdFrames[fIdx],
+                  VIRTUAL_WIDTH * 0.5,
+                  VIRTUAL_HEIGHT * 0.44,
+                  0.85,
+                  0.85,
+                  'center',
+                  carDodgeAtlas.sheetScale
+                );
+              },
+            });
+          }
         }
       }
     }
@@ -2650,6 +3161,25 @@ export class FnfGameLoop {
         }
 
         ctx.translate(-ox, -oy);
+
+        if (shouldDrawShaggySoloLegs(loaded.id, runtime.animName)) {
+          const legFrames = getFramesByPrefix(slice.frames, 'solo_legs');
+          if (legFrames.length > 0) {
+            drawSparrowFrame(
+              ctx,
+              slice.image,
+              legFrames[0],
+              0,
+              0,
+              flip * charScale,
+              charScale,
+              'bottom-center',
+              slice.sheetScale
+            );
+            ctx.translate(0, -195 + Math.sin(this.songTimeMs * 0.004) * 14);
+          }
+        }
+
         drawSparrowFrame(
           ctx,
           slice.image,
@@ -3077,7 +3607,23 @@ export class FnfGameLoop {
     // 7. Draw Health Bar + Bopping Icons
     this.renderHealthBar(ctx);
 
-    // 8. Draw Countdown Sprites
+    // 8. Cuphead Card Gauge Bottom-Right
+    if (this.stage?.id === 'cupField' || this.stage?.id === 'devilHall' || this.cupCardPct > 0) {
+      const cardAtlas = this.stage?.extraAtlases?.get('cupCards');
+      if (cardAtlas) {
+        const cardPrefix = this.cupCardPct >= 100 ? 'Card Filled instance 1' : 'Card Normal Pop out instance 1';
+        const cFrames = getFramesByPrefix(cardAtlas.frames, cardPrefix);
+        if (cFrames.length > 0) {
+          const cf = cFrames[Math.floor((performance.now() / 55) % cFrames.length)];
+          ctx.save();
+          ctx.globalAlpha = 0.55 + 0.45 * (this.cupCardPct / 100);
+          drawSparrowFrame(ctx, cardAtlas.image, cf, VIRTUAL_WIDTH - 92, VIRTUAL_HEIGHT - 84, 0.72, 0.72, 'center', cardAtlas.sheetScale);
+          ctx.restore();
+        }
+      }
+    }
+
+    // 9. Draw Countdown Sprites
     if (this.countdownActive && this.countdownStage >= 1 && this.countdownStage <= 3) {
       const key = this.countdownStage === 1 ? 'ready' : this.countdownStage === 2 ? 'set' : 'go';
       const img = this.assets.countdownImgs[key];
@@ -3166,7 +3712,20 @@ export class FnfGameLoop {
   private keydownHandler = (e: KeyboardEvent) => {
     if (this.gameState !== 'playing') return;
     if (e.repeat) return;
-    if (e.code === 'Space' && this.stage?.id === 'sansHall' && (this.sansDodgeWindow?.active || this.activeKeyCount <= 6)) {
+    if (this.utModeActive) {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.utMoveKeys.left = true;
+      if (e.code === 'ArrowDown' || e.code === 'KeyS') this.utMoveKeys.down = true;
+      if (e.code === 'ArrowUp' || e.code === 'KeyW') this.utMoveKeys.up = true;
+      if (e.code === 'ArrowRight' || e.code === 'KeyD') this.utMoveKeys.right = true;
+    }
+    if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyE') {
+      if (this.stage?.id === 'cupField' || this.stage?.id === 'devilHall' || this.cupCardPct >= 100) {
+        e.preventDefault();
+        this.triggerCupAttack();
+        return;
+      }
+    }
+    if (e.code === 'Space' && (this.sansDodgeWindow?.active || this.stage?.id === 'sansHall' || this.stage?.id === 'cupField' || this.stage?.id === 'devilHall') && this.activeKeyCount <= 6) {
       e.preventDefault();
       this.triggerDodge();
       return;
@@ -3180,6 +3739,10 @@ export class FnfGameLoop {
   };
 
   private keyupHandler = (e: KeyboardEvent) => {
+    if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.utMoveKeys.left = false;
+    if (e.code === 'ArrowDown' || e.code === 'KeyS') this.utMoveKeys.down = false;
+    if (e.code === 'ArrowUp' || e.code === 'KeyW') this.utMoveKeys.up = false;
+    if (e.code === 'ArrowRight' || e.code === 'KeyD') this.utMoveKeys.right = false;
     const map = buildKeyCodeMap(this.activeKeyCount, this.settings.keybindPreset);
     const laneIdx = map[e.code];
     if (laneIdx !== undefined) {

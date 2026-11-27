@@ -30,6 +30,7 @@ interface GameViewportProps {
   onPressLane: (laneIdx: number) => void;
   onReleaseLane: (laneIdx: number) => void;
   onTriggerDodge?: () => void;
+  onTriggerAttack?: () => void;
 }
 
 function formatTime(ms: number): string {
@@ -87,6 +88,7 @@ export function GameViewport({
   onPressLane,
   onReleaseLane,
   onTriggerDodge,
+  onTriggerAttack,
 }: GameViewportProps) {
   const progressPct =
     stats.durationMs > 0 ? Math.min(100, Math.max(0, (stats.songTimeMs / stats.durationMs) * 100)) : 0;
@@ -301,23 +303,61 @@ export function GameViewport({
           </div>
         )}
 
-        {/* Sans Bullet / Bone Attack Dodge Button (visible during Indie Cross warnings) */}
-        {stats.sansDodgeActive && onTriggerDodge && (
-          <div className="self-center my-auto pointer-events-auto">
+        {/* Sans Blue/Orange Bone Alert, Cuphead Attack Button & UT Heart Mode Banner */}
+        <div className="self-center my-auto flex flex-col items-center gap-2 pointer-events-auto">
+          {stats.utModeActive && (
+            <div className="px-3.5 py-1.5 rounded-lg bg-black/80 border border-white/40 text-white font-display text-xs font-extrabold tracking-wide shadow-lg">
+              ❤️ UT BATTLE MODE · {botplay ? 'AUTO-EVADE' : 'WASD / ARROWS'}
+            </div>
+          )}
+
+          {stats.sansDodgeActive && onTriggerDodge && (
+            stats.sansDodgeKind === 'blue' ? (
+              <div
+                data-testid="sans-blue-warning"
+                className="px-5 py-2.5 rounded-2xl border-2 border-[#38bdf8] bg-[#082f49]/95 text-[#bae6fd] font-display text-sm sm:text-base font-extrabold shadow-[0_0_24px_rgba(56,189,248,0.65)]"
+              >
+                🧊 BLUE BONE — STAND STILL!
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="sans-dodge-btn"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  onTriggerDodge();
+                }}
+                onClick={onTriggerDodge}
+                className={`px-6 py-3 rounded-2xl border-2 font-display text-sm sm:text-base font-extrabold text-white hover:scale-105 active:scale-95 transition-transform cursor-pointer ${
+                  stats.sansDodgeKind === 'orange'
+                    ? 'border-[#fdba74] bg-[#ea580c]/95 shadow-[0_0_25px_rgba(249,115,22,0.75)]'
+                    : 'border-[#f9cf51] bg-[#ff2a6d]/90 shadow-[0_0_25px_rgba(255,42,109,0.75)]'
+                }`}
+              >
+                {stats.sansDodgeKind === 'orange'
+                  ? '🟠 ORANGE BONE — DODGE! [SPACE]'
+                  : stats.sansDodgeKind === 'hadoken' || stats.sansDodgeKind === 'roundabout'
+                    ? '☕ CUPHEAD BLAST — DODGE! [SPACE]'
+                    : '⚡ DODGE! [SPACE]'}
+              </button>
+            )
+          )}
+
+          {stats.cupAttackActive && onTriggerAttack && (
             <button
               type="button"
-              data-testid="sans-dodge-btn"
+              data-testid="cup-attack-btn"
               onPointerDown={(e) => {
                 e.preventDefault();
-                onTriggerDodge();
+                onTriggerAttack();
               }}
-              onClick={onTriggerDodge}
-              className="px-6 py-3 rounded-2xl border-2 border-[#f9cf51] bg-[#ff2a6d]/90 text-white font-display text-sm sm:text-base font-extrabold shadow-[0_0_25px_rgba(255,42,109,0.75)] hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+              onClick={onTriggerAttack}
+              className="px-5 py-2.5 rounded-2xl border-2 border-[#facc15] bg-[#1d4ed8]/95 text-white font-display text-xs sm:text-sm font-extrabold shadow-[0_0_20px_rgba(59,130,246,0.7)] hover:scale-105 active:scale-95 transition-transform cursor-pointer"
             >
-              ⚡ DODGE! [SPACE]
+              🃏 PARRY ATTACK! [SHIFT / E]
             </button>
-          </div>
-        )}
+          )}
+        </div>
 
         {/* Bottom HUD Score Strip + Classic Mobile Touch Hit Pads */}
         <div className="flex flex-col items-center gap-2 pb-0.5">

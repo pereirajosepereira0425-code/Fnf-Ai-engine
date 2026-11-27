@@ -91,6 +91,7 @@ export interface GithubModSource {
   chartBasePath: string;
   instPath: string;
   voicesPath?: string;
+  opponentVocalsPath?: string;
   opponentIdOverride?: string;
   playerIdOverride?: string;
   girlfriendIdOverride?: string;
@@ -184,6 +185,10 @@ export interface PlayStats {
   songTimeMs: number;
   durationMs: number;
   sansDodgeActive?: boolean;
+  sansDodgeKind?: 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout';
+  cupCardPct?: number;
+  cupAttackActive?: boolean;
+  utModeActive?: boolean;
 }
 
 export interface SubTextureFrame {

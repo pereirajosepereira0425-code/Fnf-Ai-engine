@@ -79,7 +79,7 @@ export function resolveIconId(characterId: string): string {
   if (id === 'sserafim-sakura' || id === 'sakura') return 'sakura';
   if (id === 'sserafim-kazuha' || id === 'kazuha') return 'kazuha';
   if (id === 'sserafim-gf' || id.startsWith('nene') || id.startsWith('gf')) return 'gf';
-  if (id.startsWith('bf')) return 'bf';
+  if (id.startsWith('bf') || id.includes('chara')) return 'bf';
   if (id.startsWith('mom')) return 'mom';
   if (id.includes('parents')) return 'parents';
   if (id.includes('monster')) return 'monster';
@@ -326,10 +326,11 @@ export async function loadGameplayIcon(
   const iconId = resolveIconId(characterId);
   const direct = await loadImage(`preload/images/icons/icon-${iconId}.png`);
   if (direct) return direct;
-  if (fallbackId) {
+  if (fallbackId && fallbackId !== iconId && fallbackId !== characterId) {
     const fb = await loadImage(`preload/images/icons/icon-${fallbackId}.png`);
     if (fb) return fb;
   }
+  if (iconId === 'dad' || fallbackId === 'dad') return null;
   return loadImage('preload/images/icons/icon-dad.png');
 }
 
@@ -476,11 +477,15 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
     flipX: false,
     scale: 1,
     animations: [
-      { name: 'idle', prefix: 'Cuphead_standing instance ', frameRate: 24, looped: false },
+      { name: 'idle', prefix: '1 instance 1', frameRate: 24, looped: false },
       { name: 'singLEFT', prefix: 'Left instance ', frameRate: 24, looped: false },
       { name: 'singDOWN', prefix: 'Down instance ', frameRate: 24, looped: false },
       { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
       { name: 'singRIGHT', prefix: 'Right instance ', frameRate: 24, looped: false },
+      { name: 'attack1', prefix: 'DIE BITCH instance 1', frameRate: 24, looped: false },
+      { name: 'attack2', prefix: 'Hadoken!! instance 1', frameRate: 24, looped: false },
+      { name: 'roundAttack', prefix: 'Roundattack instance 1', frameRate: 24, looped: false },
+      { name: 'hit', prefix: 'Ouch instance 1', frameRate: 24, looped: false },
     ],
   },
   'nm-cuphead': {
@@ -490,11 +495,32 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
     flipX: false,
     scale: 1,
     animations: [
-      { name: 'idle', prefix: 'Nightmare Cuphead Idle', frameRate: 24, looped: false },
-      { name: 'singLEFT', prefix: 'Left', frameRate: 24, looped: false },
-      { name: 'singDOWN', prefix: 'Down', frameRate: 24, looped: false },
-      { name: 'singUP', prefix: 'Up', frameRate: 24, looped: false },
-      { name: 'singRIGHT', prefix: 'Right', frameRate: 24, looped: false },
+      { name: 'idle', prefix: 'Idle instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down  instance 1', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right instance 1', frameRate: 24, looped: false },
+      { name: 'attack1', prefix: 'Beamm instance 1', frameRate: 24, looped: false },
+      { name: 'attack2', prefix: 'Hadoken or Roundabout instance 1', frameRate: 24, looped: false },
+      { name: 'hit', prefix: 'Dodgez instance 1', frameRate: 24, looped: false },
+    ],
+  },
+  bfnightmareCup: {
+    name: 'Boyfriend (Nightmare Cuphead)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/BF_FINAL'),
+    flipX: true,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'BF annoyed instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'BF NOTE LEFT copy instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'BF NOTE DOWN copy instance 1', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'BF NOTE UP copy instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'BF NOTE RIGHT copy instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFTmiss', prefix: 'L-Miss instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWNmiss', prefix: 'D-Miss instance 1', frameRate: 24, looped: false },
+      { name: 'singUPmiss', prefix: 'U-Miss instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHTmiss', prefix: 'R-Miss instance 1', frameRate: 24, looped: false },
     ],
   },
   sans: {
@@ -504,7 +530,7 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
     flipX: false,
     scale: 1,
     animations: [
-      { name: 'idle', prefix: 'Sans FNF instance ', frameRate: 24, looped: false },
+      { name: 'idle', prefix: 'Sans FNF instance 1', frameRate: 24, looped: false },
       { name: 'singLEFT', prefix: 'Left instance ', frameRate: 24, looped: false },
       { name: 'singDOWN', prefix: 'Down instance ', frameRate: 24, looped: false },
       { name: 'singUP', prefix: 'Up instance ', frameRate: 24, looped: false },
@@ -513,17 +539,71 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
     ],
   },
   'sans-phase3': {
-    name: 'Sans (Bad Time)',
+    name: 'Sans (Genocide)',
     renderType: 'sparrow',
     assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Sans_Phase_3'),
     flipX: false,
     scale: 1,
     animations: [
-      { name: 'idle', prefix: 'Sans FNF', frameRate: 24, looped: false },
-      { name: 'singLEFT', prefix: 'Left', frameRate: 24, looped: false },
-      { name: 'singDOWN', prefix: 'Down', frameRate: 24, looped: false },
-      { name: 'singUP', prefix: 'Up', frameRate: 24, looped: false },
-      { name: 'singRIGHT', prefix: 'Right', frameRate: 24, looped: false },
+      { name: 'danceLeft', prefix: 'Sans FNF instance 1', frameIndices: [28, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], frameRate: 24, looped: false },
+      { name: 'danceRight', prefix: 'Sans FNF instance 1', frameIndices: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27], frameRate: 24, looped: false },
+      { name: 'idle', prefix: 'Sans FNF instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Left instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'Down instance 1', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'Up instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Right instance 1', frameRate: 24, looped: false },
+      { name: 'dodge', prefix: 'SansDodge instance 1', frameRate: 24, looped: false },
+      { name: 'snap', prefix: 'Snap to UT mode instance 1', frameRate: 24, looped: false },
+    ],
+  },
+  sansNightmare: {
+    name: 'Nightmare Sans',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/DeathSans002'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'Nightmare SANS Idle instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'Leftt instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'DOWNN instance 1', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'UPP instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'Rightt instance 1', frameRate: 24, looped: false },
+    ],
+  },
+  sansbattle: {
+    name: 'Sans (Undertale Battle)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/Sans_but_Rip_colors'),
+    flipX: false,
+    scale: 1,
+    animations: [
+      { name: 'danceLeft', prefix: 'EReree ee instance 1', frameIndices: [28, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], frameRate: 24, looped: false },
+      { name: 'danceRight', prefix: 'EReree ee instance 1', frameIndices: [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27], frameRate: 24, looped: false },
+      { name: 'idle', prefix: 'EReree ee instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'LeftUT instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'DownUT instance 1', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'UpUT instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'RightUT instance 1', frameRate: 24, looped: false },
+      { name: 'miss', prefix: 'Sike instance 1', frameRate: 24, looped: false },
+    ],
+  },
+  charabattle: {
+    name: 'Chara / Frisk (Undertale Battle)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/CharaUT'),
+    flipX: true,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: '0Idle instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: '0EEEE instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: '0Ouu instance 1', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: '0UPPP instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: '0EERR instance 1', frameRate: 24, looped: false },
+      { name: 'singLEFTmiss', prefix: 'Ouch instance 1', frameRate: 24, looped: false },
+      { name: 'singDOWNmiss', prefix: 'Ouch instance 1', frameRate: 24, looped: false },
+      { name: 'singUPmiss', prefix: 'Ouch instance 1', frameRate: 24, looped: false },
+      { name: 'singRIGHTmiss', prefix: 'Ouch instance 1', frameRate: 24, looped: false },
+      { name: 'dodge', prefix: 'Dodge instance 1', frameRate: 24, looped: false },
     ],
   },
   bendy: {
@@ -572,7 +652,7 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
     name: 'Boyfriend (Nightmare Run)',
     renderType: 'sparrow',
     assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/NM_run_BF'),
-    flipX: false,
+    flipX: true,
     scale: 1,
     animations: [
       { name: 'idle', prefix: 'Run_cycle instance ', frameRate: 24, looped: true },
@@ -591,7 +671,7 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
     name: 'Boyfriend (Nightmare Run Dark)',
     renderType: 'sparrow',
     assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/dark/NM-run-BF-Dark'),
-    flipX: false,
+    flipX: true,
     scale: 1,
     animations: [
       { name: 'idle', prefix: 'Run_cycle instance ', frameRate: 24, looped: true },
@@ -956,7 +1036,7 @@ const MOD_STAGE_CONFIGS: Record<string, StageConfig> = {
   },
   babsBackyard: {
     name: 'Ponyville Backyard (Babs Sneed · HARDPORT)',
-    cameraZoom: 1.0,
+    cameraZoom: 0.76,
     props: [
       {
         name: 'sky',
@@ -1049,36 +1129,74 @@ const MOD_STAGE_CONFIGS: Record<string, StageConfig> = {
   },
   cupField: {
     name: 'Inkwell Meadow (Indie Cross)',
-    cameraZoom: 0.78,
+    cameraZoom: 0.61,
     props: [
       {
         name: 'cupBg0',
         assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/BG-00'),
-        position: [-650, -350],
-        scale: [1.2, 1.2],
-        scroll: [0.4, 0.4],
+        position: [-960, -680],
+        scale: [2.8, 2.8],
+        scroll: [0.2, 0.2],
         zIndex: 5,
       },
       {
         name: 'cupBg1',
         assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/BG-01'),
-        position: [-650, -350],
-        scale: [1.2, 1.2],
-        scroll: [0.7, 0.7],
+        position: [-1035, -680],
+        scale: [2.8, 2.8],
+        scroll: [0.45, 0.45],
         zIndex: 10,
       },
       {
         name: 'cupFg',
         assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/Foreground'),
-        position: [-650, -300],
-        scale: [1.2, 1.2],
+        position: [-1400, -1040],
+        scale: [3.6, 3.6],
         scroll: [1, 1],
         zIndex: 20,
       },
     ],
     characters: {
-      bf: { zIndex: 300, position: [980, 910] },
-      dad: { zIndex: 200, position: [340, 900] },
+      bf: { zIndex: 300, position: [1060, 910] },
+      dad: { zIndex: 200, position: [280, 900] },
+      gf: { zIndex: 100, position: [660, 820] },
+    },
+  },
+  devilHall: {
+    name: "Nightmare Cuphead Arena (Devil's Gambit)",
+    cameraZoom: 0.65,
+    props: [
+      {
+        name: 'nmCupBg',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/nightmarecupbg'),
+        position: [-1100, -760],
+        scale: [2.0, 2.0],
+        scroll: [0.7, 0.7],
+        zIndex: 5,
+      },
+      {
+        name: 'nmCupLight',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/NMClight'),
+        position: [-180, -320],
+        scale: [1.15, 1.15],
+        scroll: [0.7, 0.7],
+        zIndex: 15,
+        animations: [{ name: 'idle', prefix: 'rgrrr instance 1', looped: true, frameRate: 30 }],
+      },
+      {
+        name: 'nmCupThing',
+        assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/the_thing2.0'),
+        position: [-460, -280],
+        scale: [1.3, 1.3],
+        scroll: [0.9, 0.9],
+        zIndex: 380,
+        alpha: 0.65,
+        animations: [{ name: 'idle', prefix: 'BOO instance 1', looped: true, frameRate: 24 }],
+      },
+    ],
+    characters: {
+      bf: { zIndex: 300, position: [1060, 910] },
+      dad: { zIndex: 200, position: [280, 900] },
       gf: { zIndex: 100, position: [660, 820] },
     },
   },
@@ -1331,28 +1449,101 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
   const extraAtlases = new Map<string, SparrowAtlasAsset>();
   const extraImages = new Map<string, HTMLImageElement>();
 
+  if (stageId === 'school' || stageId === 'schoolErect') {
+    for (const prop of config.props || []) {
+      if (prop.name === 'freaks') {
+        prop.zIndex = Math.max(80, prop.zIndex ?? 0);
+        if (stageId === 'schoolErect') {
+          prop.position = [-646, 222];
+          prop.scroll = [1, 1];
+        }
+      }
+    }
+  }
+
   if (stageId === 'sserafim') {
-    const [yunjin, chaewon, eunchae] = await Promise.all([
+    const [yunjin, chaewon, eunchae, floorImg, dustMidImg, dustBackImg] = await Promise.all([
       loadCharacter('sserafim-yunjin'),
       loadCharacter('sserafim-chaewon'),
       loadCharacter('sserafim-eunchae'),
+      loadImage('sserafim/images/floor.png'),
+      loadImage('sserafim/images/dust/dustMid.png'),
+      loadImage('sserafim/images/dust/dustBack.png'),
     ]);
     if (yunjin) extraChars.set('yunjin', yunjin);
     if (chaewon) extraChars.set('chaewon', chaewon);
     if (eunchae) extraChars.set('eunchae', eunchae);
+    if (floorImg) extraImages.set('floor', floorImg);
+    if (dustMidImg) extraImages.set('dustMid', dustMidImg);
+    if (dustBackImg) extraImages.set('dustBack', dustBackImg);
+  } else if (stageId === 'cupField' || stageId === 'devilHall') {
+    const [
+      rn0,
+      rn1,
+      rn2,
+      rainAtlas,
+      hadokenAtlas,
+      roundaboutAtlas,
+      pewAtlas,
+      nmAttackAtlas,
+      nmBullAtlas,
+      cardAtlas,
+    ] = await Promise.all([
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/angry/CH-RN-00.png')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/angry/CH-RN-01.png')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/angry/CH-RN-02.png')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/angry/NewRAINLayer01')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/Cuphead Hadoken')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/Roundabout')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/Cupheadshoot')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/NMcupheadAttacks')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/NMcupheadBull')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/Cardcrap')),
+    ]);
+    if (rn0) extraImages.set('rn0', rn0);
+    if (rn1) extraImages.set('rn1', rn1);
+    if (rn2) extraImages.set('rn2', rn2);
+    if (rainAtlas) extraAtlases.set('cupRain', rainAtlas);
+    if (hadokenAtlas) extraAtlases.set('cupHadoken', hadokenAtlas);
+    if (roundaboutAtlas) extraAtlases.set('cupRoundabout', roundaboutAtlas);
+    if (pewAtlas) extraAtlases.set('cupPew', pewAtlas);
+    if (nmAttackAtlas) extraAtlases.set('nmCupAttacks', nmAttackAtlas);
+    if (nmBullAtlas) extraAtlases.set('nmCupBull', nmBullAtlas);
+    if (cardAtlas) extraAtlases.set('cupCards', cardAtlas);
   } else if (stageId === 'sansHall') {
-    const [cardodge, blasters, hallDark, battleBg, battleBox] = await Promise.all([
+    const [
+      cardodge,
+      blasters,
+      bones,
+      nmStageAtlas,
+      hallDark,
+      battleBg,
+      battleBox,
+      heartImg,
+      sansBattleChar,
+      charaBattleChar,
+    ] = await Promise.all([
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/Cardodge')),
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/Gaster_blasterss')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/Sans_Shit_NM')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/Nightmare Sans Stage')),
       loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/halldark.png')),
       loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/battleUI/bg.png')),
       loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/battleUI/battle.png')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/heart.png')),
+      loadCharacter('sansbattle'),
+      loadCharacter('charabattle'),
     ]);
     if (cardodge) extraAtlases.set('cardodge', cardodge);
     if (blasters) extraAtlases.set('blasters', blasters);
+    if (bones) extraAtlases.set('bones', bones);
+    if (nmStageAtlas) extraAtlases.set('nmSansStage', nmStageAtlas);
     if (hallDark) extraImages.set('hallDark', hallDark);
     if (battleBg) extraImages.set('battleBg', battleBg);
     if (battleBox) extraImages.set('battleBox', battleBox);
+    if (heartImg) extraImages.set('heart', heartImg);
+    if (sansBattleChar) extraChars.set('sansbattle', sansBattleChar);
+    if (charaBattleChar) extraChars.set('charabattle', charaBattleChar);
   } else if (stageId === 'bendyChase') {
     const [bfDark, bendyDark, hallwayDark, stairsBg, stairsImg] = await Promise.all([
       loadCharacter('bf-chase-dark'),
@@ -1449,6 +1640,9 @@ export async function loadSongData(
     parsed.instUrl = resolveGithubModUrl(mod.repo, mod.branch, mod.instPath);
     if (mod.voicesPath) {
       parsed.playerVocalsUrl = resolveGithubModUrl(mod.repo, mod.branch, mod.voicesPath);
+    }
+    if (mod.opponentVocalsPath) {
+      parsed.opponentVocalsUrl = resolveGithubModUrl(mod.repo, mod.branch, mod.opponentVocalsPath);
     }
     parsed.opponentColor = catalogEntry.opponentColor;
     parsed.playerColor = catalogEntry.playerColor;

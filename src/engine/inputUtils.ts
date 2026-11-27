@@ -398,10 +398,10 @@ export function computeCameraFocusTarget(params: {
   const minFootY = Math.min(bfPos[1], dadPos[1]);
 
   if (stageId === 'babsBackyard') {
-    if (target === 'dad') return { x: 470, y: 390 };
+    if (target === 'dad') return { x: 520, y: 420 };
     if (target === 'bf') return { x: 930, y: 295 };
     if (target === 'gf') return { x: 900, y: 295 };
-    return { x: 700, y: 345 };
+    return { x: 700, y: 360 };
   }
 
   if (stageId === 'sserafim') {
@@ -500,7 +500,7 @@ export function selectSchoolFreaksAnim(songId?: string): {
   rightPrefix: string;
   isScared: boolean;
 } {
-  const isScared = (songId || '').toLowerCase() === 'roses';
+  const isScared = (songId || '').toLowerCase().includes('roses');
   return {
     leftPrefix: isScared ? 'BG fangirls dissuaded' : 'BG girls group',
     rightPrefix: isScared ? 'BG fangirls dissuaded' : 'BG girls group',
@@ -565,5 +565,63 @@ export function selectDancerPropAnimName(
     if (animations.some((a) => a.name === scaredName)) return scaredName;
   }
   return isEven ? 'danceLeft' : 'danceRight';
+}
+
+/**
+ * Evaluates Indie Cross Blue vs Orange bone dodge outcomes:
+ * - orange / sans / hadoken / roundabout: player MUST dodge (dodge succeeds, standing gets hit)
+ * - blue: player MUST NOT move (standing succeeds, dodging triggers heavy damage)
+ */
+export function evaluateSansBoneDodgeResult(
+  kind: 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout',
+  playerDodged: boolean
+): 'dodged' | 'hit' | 'safe' {
+  if (kind === 'blue') {
+    return playerDodged ? 'hit' : 'safe';
+  }
+  return playerDodged ? 'dodged' : 'hit';
+}
+
+/**
+ * Computes seamless continuous corridor scroll offsets and indicates when a hallway strip
+ * completes a clean full tile wrap so sprites swap without Z-to-A snapping.
+ */
+export function computeSeamlessHallwayScroll(
+  prevOffset: number,
+  deltaPx: number,
+  tileWidth: number
+): { offset: number; wrapped: boolean } {
+  const safeW = Math.max(1, tileWidth);
+  const raw = prevOffset + Math.max(0, deltaPx);
+  const wrapped = raw >= safeW;
+  return {
+    offset: raw % safeW,
+    wrapped,
+  };
+}
+
+/**
+ * Returns true when God Eater `pshaggy` should render separate `'solo_legs0000'` beneath floating torso.
+ */
+export function shouldDrawShaggySoloLegs(characterId: string, animName: string): boolean {
+  return characterId === 'pshaggy' && (animName === 'idle' || animName === 'stand');
+}
+
+/**
+ * Returns true when Botplay should activate Cuphead's Card Parry / Super Counter Attack:
+ * either immediately at >=40% card meter while Cuphead is shooting pew projectiles,
+ * or at 100% full super charge.
+ */
+export function shouldBotplayTriggerCupAttack(cupPewActive: boolean, cupCardPct: number): boolean {
+  return (cupPewActive && cupCardPct >= 40) || cupCardPct >= 100;
+}
+
+/**
+ * Returns true if a note kind is a hazard/mine that hurts the player if hit (so Botplay must skip it).
+ */
+export function isHazardMineKind(kind?: string): boolean {
+  if (!kind) return false;
+  const k = kind.toLowerCase();
+  return k === 'hurt' || k === 'mine' || k === 'blue_bone' || k.includes('mine');
 }
 

@@ -14,6 +14,7 @@ interface FreeplayModalProps {
   onSelectSong: (song: SongCatalogEntry, difficulty: DifficultyId, variation: string) => void;
   onPlaySong: (song: SongCatalogEntry, difficulty: DifficultyId, variation: string) => void;
   onPlayCustomChart: (chart: ParsedChart, audioFiles: { inst?: File; voices?: File }) => void;
+  onStartRandomizer: () => void;
   onClose: () => void;
 }
 
@@ -109,6 +110,7 @@ export function FreeplayModal({
   onSelectSong,
   onPlaySong,
   onPlayCustomChart,
+  onStartRandomizer,
   onClose,
 }: FreeplayModalProps) {
   const [activeSong, setActiveSong] = useState<SongCatalogEntry>(selectedSong);
@@ -229,14 +231,30 @@ export function FreeplayModal({
               Official FNF · NIGHT &amp; Pico Mixes · LE SSERAFIM Collab · GitHub Classic Mods
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Freeplay"
-            className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="freeplay-randomizer-btn"
+              onClick={onStartRandomizer}
+              className="min-h-[40px] inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-[#7c3aed] to-[#db2777] px-3 sm:px-4 py-2 text-xs font-extrabold text-white hover:brightness-110 transition-all whitespace-nowrap cursor-pointer"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" strokeWidth="2.2" />
+                <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor" />
+                <circle cx="15.5" cy="15.5" r="1.5" fill="currentColor" />
+                <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+              </svg>
+              <span>🎲 Randomize</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close Freeplay"
+              className="min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Category & Week Filter Tabs */}

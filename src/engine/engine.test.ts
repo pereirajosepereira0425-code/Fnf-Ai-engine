@@ -18,10 +18,13 @@ import {
   computeCameraFocusTarget,
   computeEffectiveSongTimeMs,
   computeParallaxScreenCoord,
+  computeSeamlessHallwayScroll,
+  evaluateSansBoneDodgeResult,
   expandNotesToKeyCount,
   getContainedRect,
   getKeyLaneSpecs,
   getStrumlineMetrics,
+  isHazardMineKind,
   mapCanvasXToLane,
   mapStripXToLane,
   pickStagePropFrames,
@@ -29,9 +32,20 @@ import {
   resolveTargetKeyCount,
   selectDancerPropAnimName,
   selectSchoolFreaksAnim,
+  shouldBotplayTriggerCupAttack,
+  shouldDrawShaggySoloLegs,
   shouldFlipCharacter,
 } from './inputUtils';
 import { resolveEffectiveVariation, resolveIconId } from './assetLoader';
+import {
+  buildAllWeekVocalPool,
+  createSeededRng,
+  RANDOMIZER_KEY_COUNTS,
+  RANDOMIZER_STAGE_POOL,
+  resolveChartAudioUrls,
+  resolveRandomizerOpponentMeta,
+  spliceRandomChartData,
+} from './randomizer';
 import { SONGS_CATALOG } from './songsCatalog';
 
 test('Conductor timing calculates beats, steps, and BPM changes accurately', () => {
@@ -375,16 +389,173 @@ test('Flixel parallax projection, limoDancer left/right alternation, and babsBac
   assert.equal(selectDancerPropAnimName(dancerAnims, 2, 'high'), 'danceLeft');
   assert.equal(selectDancerPropAnimName(dancerAnims, 3, 'milf'), 'danceRight');
 
-  // babsBackyard focus frames Babs cleanly above bottom edge
+  // babsBackyard focus frames full Babs (ears to hooves) cleanly inside viewport at 0.58 dad zoom
   const camBabs = computeCameraFocusTarget({
     target: 'dad',
     stageId: 'babsBackyard',
-    stageZoom: 0.78,
+    stageZoom: 0.58,
     bfPos: [1066, 383],
     dadPos: [426, 806],
     gfPos: [942, 340],
   });
-  const babsFootY = computeParallaxScreenCoord(806, camBabs.y, 0.78, 1.1, 720);
-  assert.ok(babsFootY > 600 && babsFootY < 710);
+  const babsFootY = computeParallaxScreenCoord(806, camBabs.y, 0.58, 1.1, 720);
+  assert.ok(babsFootY > 540 && babsFootY < 680);
 });
 
+test('Sans Blue vs Orange bones, Nightmare Run seamless scroll, Shaggy solo_legs, Hellbreaker & Ballistic catalog fixes', () => {
+  assert.equal(evaluateSansBoneDodgeResult('orange', true), 'dodged');
+  assert.equal(evaluateSansBoneDodgeResult('orange', false), 'hit');
+  assert.equal(evaluateSansBoneDodgeResult('sans', true), 'dodged');
+  assert.equal(evaluateSansBoneDodgeResult('sans', false), 'hit');
+  assert.equal(evaluateSansBoneDodgeResult('hadoken', false), 'hit');
+  assert.equal(evaluateSansBoneDodgeResult('roundabout', true), 'dodged');
+  assert.equal(evaluateSansBoneDodgeResult('blue', false), 'safe');
+  assert.equal(evaluateSansBoneDodgeResult('blue', true), 'hit');
+
+  const s1 = computeSeamlessHallwayScroll(2300, 50, 2400);
+  assert.equal(s1.wrapped, false);
+  assert.equal(s1.offset, 2350);
+  const s2 = computeSeamlessHallwayScroll(2350, 100, 2400);
+  assert.equal(s2.wrapped, true);
+  assert.equal(s2.offset, 50);
+
+  assert.equal(shouldDrawShaggySoloLegs('pshaggy', 'idle'), true);
+  assert.equal(shouldDrawShaggySoloLegs('pshaggy', 'singUP'), false);
+  assert.equal(shouldDrawShaggySoloLegs('shaggy', 'idle'), false);
+
+  const hellbreaker = SONGS_CATALOG.find((s) => s.id === 'hellbreaker-remake');
+  assert.ok(hellbreaker?.githubMod?.opponentVocalsPath?.includes('Voices-Opponent.ogg'));
+  assert.ok(SONGS_CATALOG.some((s) => s.id === 'ballistic-old' && s.bpm === 210));
+  assert.equal(SONGS_CATALOG.find((s) => s.id === 'devils-gambit')?.stageId, 'devilHall');
+  assert.equal(SONGS_CATALOG.find((s) => s.id === 'bad-time')?.opponentId, 'sansNightmare');
+});
+
+test('Randomizer builds full-week vocal pool and splices random charts, keys, difficulty, stage, characters & mechanics', () => {
+  const vocalPool = buildAllWeekVocalPool();
+  assert.ok(vocalPool.length >= 30);
+  assert.ok(vocalPool.some((v) => v.url.includes('bopeebo')));
+  assert.ok(vocalPool.some((v) => v.url.includes('spookeez')));
+  assert.ok(vocalPool.some((v) => v.url.includes('Voices-Opponent.ogg')));
+  assert.ok(RANDOMIZER_STAGE_POOL.includes('devilHall'));
+  assert.deepEqual(RANDOMIZER_KEY_COUNTS, [4, 6, 7, 9]);
+
+  const makeMockChart = (songId: string, durationMs: number, count: number) => ({
+    songId,
+    songName: songId,
+    artist: 'Test',
+    charter: 'Test',
+    difficulty: 'hard',
+    variation: 'default',
+    bpm: 150,
+    timeChanges: [{ t: 0, b: 0, bpm: 150 }],
+    scrollSpeed: 2.0,
+    stageId: 'mainStage',
+    playerId: 'bf',
+    opponentId: 'dad',
+    girlfriendId: 'gf',
+    playerVocalsId: 'bf',
+    opponentVocalsId: 'dad',
+    durationMs,
+    events: [],
+    notes: Array.from({ length: count }, (_, i) => ({
+      id: `${songId}-${i}`,
+      timeMs: 1000 + i * 350,
+      lane: i % 2 === 0 ? i % 4 : (i % 4) + 4,
+      direction: (i % 4) as 0 | 1 | 2 | 3,
+      isPlayer: i % 2 === 0,
+      sustainLengthMs: 0,
+      hit: false,
+      missed: false,
+      sustainProgressMs: 0,
+      holding: false,
+      sustainCompleted: false,
+    })),
+  });
+
+  const rng = createSeededRng(42);
+  const mashed = spliceRandomChartData({
+    baseChart: makeMockChart('bopeebo', 60000, 120),
+    donorCharts: [makeMockChart('spookeez', 60000, 120), makeMockChart('ballistic', 60000, 120)],
+    playerVocalsUrl: '/api/fnf/songs/spookeez/Voices-bf.mp3',
+    opponentVocalsUrl: '/api/fnf/songs/dad/Voices-dad.mp3',
+    stageId: 'devilHall',
+    playerId: 'pico-playable',
+    opponentId: 'sansNightmare',
+    girlfriendId: 'scootaloo',
+    keyCount: 7,
+    difficulty: 'nightmare',
+    scrollSpeed: 2.45,
+    modchartPreset: 'wave',
+    enabledMechanics: ['orange_bone', 'blue_bone', 'parry'],
+    enableDodgeEvents: true,
+    enableCupPew: true,
+    rng,
+  });
+
+  assert.equal(mashed.stageId, 'devilHall');
+  assert.equal(mashed.playerId, 'pico-playable');
+  assert.equal(mashed.opponentId, 'sansNightmare');
+  assert.equal(mashed.girlfriendId, 'scootaloo');
+  assert.equal(mashed.keyCount, 7);
+  assert.equal(mashed.difficulty, 'nightmare');
+  assert.equal(mashed.scrollSpeed, 2.45);
+  assert.equal(mashed.playerVocalsUrl, '/api/fnf/songs/spookeez/Voices-bf.mp3');
+  assert.equal(mashed.opponentVocalsUrl, '/api/fnf/songs/dad/Voices-dad.mp3');
+  assert.ok(mashed.notes.some((n) => n.isPlayer));
+  assert.ok(mashed.notes.some((n) => !n.isPlayer));
+  assert.ok(mashed.notes.some((n) => n.kind === 'orange_bone' || n.kind === 'blue_bone' || n.kind === 'parry'));
+  assert.ok(mashed.events.some((e) => e.e === 'TriggerRandomDodge'));
+  assert.ok(mashed.events.some((e) => e.e === 'SetModchart'));
+  assert.ok(mashed.events.some((e) => e.e === 'TriggerRandomCupShot'));
+});
+
+test('Botplay counters all Cuphead attacks & hazards cleanly and Randomizer resolves mod opponent icon/vocals without 404s', () => {
+  // Cuphead parry/super triggers at >=40% during pew barrage OR >=100% anytime
+  assert.equal(shouldBotplayTriggerCupAttack(true, 39), false);
+  assert.equal(shouldBotplayTriggerCupAttack(true, 40), true);
+  assert.equal(shouldBotplayTriggerCupAttack(false, 80), false);
+  assert.equal(shouldBotplayTriggerCupAttack(false, 100), true);
+
+  // Hazard mines detected across base + mod note kinds while orange_bone/parry/heal remain playable
+  assert.equal(isHazardMineKind('hurt'), true);
+  assert.equal(isHazardMineKind('mine'), true);
+  assert.equal(isHazardMineKind('blue_bone'), true);
+  assert.equal(isHazardMineKind('tiaraMine'), true);
+  assert.equal(isHazardMineKind('spoonMine'), true);
+  assert.equal(isHazardMineKind('orange_bone'), false);
+  assert.equal(isHazardMineKind('parry'), false);
+  assert.equal(isHazardMineKind('heal'), false);
+  assert.equal(isHazardMineKind('normal'), false);
+
+  // Randomizer resolves mod opponent icons (e.g. garghost, tricky, nm-cuphead) with real iconConfig
+  assert.equal(resolveIconId('charabattle'), 'bf');
+  const garMeta = resolveRandomizerOpponentMeta('garghost');
+  assert.ok(garMeta.iconConfig?.url?.includes('garcello'));
+  const cupMeta = resolveRandomizerOpponentMeta('nm-cuphead');
+  assert.ok(cupMeta.iconConfig?.url);
+
+  // Mod charts with instUrl set never fabricate nonexistent /api/fnf/songs/<mod>/Voices-... URLs
+  const modResolved = resolveChartAudioUrls({
+    songId: 'last-reel',
+    songName: 'Last Reel',
+    artist: 'Indie Cross',
+    charter: 'Test',
+    difficulty: 'hard',
+    variation: 'default',
+    bpm: 180,
+    timeChanges: [{ t: 0, b: 0, bpm: 180 }],
+    scrollSpeed: 2.5,
+    stageId: 'bendyFactory',
+    playerId: 'bf',
+    opponentId: 'bendy',
+    girlfriendId: 'gf',
+    playerVocalsId: 'bf',
+    opponentVocalsId: 'bendo',
+    instUrl: '/api/gh/brightfyregit/Indie-Cross-Public/master/assets/songs/last-reel/Inst.ogg',
+    playerVocalsUrl: '/api/gh/brightfyregit/Indie-Cross-Public/master/assets/songs/last-reel/Voices.ogg',
+    durationMs: 120000,
+    notes: [],
+    events: [],
+  });
+  assert.equal(modResolved.opponentVocalsUrl, undefined);
+});

@@ -11,6 +11,7 @@ interface TitleScreenProps {
   selectedVariation: string;
   keyCount: KeyCount;
   onStartGame: () => void;
+  onStartRandomizer: () => void;
   onOpenFreeplay: () => void;
   onOpenEditor: () => void;
   onOpenSettings: () => void;
@@ -24,6 +25,7 @@ export function TitleScreen({
   selectedVariation,
   keyCount,
   onStartGame,
+  onStartRandomizer,
   onOpenFreeplay,
   onOpenEditor,
   onOpenSettings,
@@ -255,6 +257,23 @@ export function TitleScreen({
             >
               <Grid3X3 className="w-4 h-4 text-[#f9cf51]" />
               <span>Song Maker</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="randomizer-btn"
+              onClick={onStartRandomizer}
+              className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#7c3aed] to-[#db2777] px-4 sm:px-5 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#4c1d95] hover:brightness-110 active:translate-y-0.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <rect x="3" y="3" width="18" height="18" rx="4" stroke="currentColor" strokeWidth="2.2" />
+                <circle cx="8.5" cy="8.5" r="1.5" fill="currentColor" />
+                <circle cx="15.5" cy="8.5" r="1.5" fill="currentColor" />
+                <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+                <circle cx="8.5" cy="15.5" r="1.5" fill="currentColor" />
+                <circle cx="15.5" cy="15.5" r="1.5" fill="currentColor" />
+              </svg>
+              <span>🎲 Randomizer</span>
             </button>
           </div>
         </div>

@@ -11,6 +11,7 @@ import { loadSongData, resolveFnfUrl } from './engine/assetLoader';
 import { RhythmAudioEngine } from './engine/audioEngine';
 import { FnfGameLoop } from './engine/fnfGameLoop';
 import { resolveTargetKeyCount } from './engine/inputUtils';
+import { generateRandomizedMashup } from './engine/randomizer';
 import { SONGS_CATALOG } from './engine/songsCatalog';
 import type {
   DifficultyId,
@@ -275,6 +276,55 @@ export default function App() {
     [ensureGameLoop, selectedSong, settings, updateSettings]
   );
 
+  const handleStartRandomizer = useCallback(async () => {
+    loopRef.current?.stop();
+    audioRef.current?.ensureContext();
+    audioRef.current?.stopMenuMusic();
+    loadingSongRef.current = true;
+    gameStateRef.current = 'playing';
+
+    setShowFreeplay(false);
+    setShowEditor(false);
+    setShowSettings(false);
+    setLoadError(null);
+    setLoadingSong(true);
+    setGameState('playing');
+    document.body.dataset.state = 'playing';
+
+    try {
+      const mashup = await generateRandomizedMashup();
+      setSelectedSong(mashup.catalogEntry);
+      setSelectedDifficulty(mashup.chart.difficulty as DifficultyId);
+      setSelectedVariation('default');
+      setActiveChart(mashup.chart);
+
+      userKeyCountRef.current = mashup.keyCount;
+      setSettings((prev) => {
+        const next = {
+          ...prev,
+          keyCount: mashup.keyCount,
+          modchartPreset: mashup.modchartPreset,
+        };
+        loopRef.current?.updateSettings(next);
+        return next;
+      });
+
+      await new Promise((r) => setTimeout(r, 0));
+      const loop = ensureGameLoop();
+      if (loop) {
+        audioRef.current?.stopMenuMusic();
+        await loop.loadAndStartSong(mashup.chart, mashup.catalogEntry, false);
+      }
+    } catch (err) {
+      console.error(err);
+      setLoadError(err instanceof Error ? err.message : 'Failed to build randomized song');
+      setGameState('title');
+    } finally {
+      loadingSongRef.current = false;
+      setLoadingSong(false);
+    }
+  }, [ensureGameLoop]);
+
   const handleOpenEditor = useCallback(async () => {
     try {
       const chartToEdit =
@@ -367,6 +417,7 @@ export default function App() {
           onStartGame={() =>
             startSongWithOptionalCutscene(selectedSong, selectedDifficulty, selectedVariation)
           }
+          onStartRandomizer={handleStartRandomizer}
           onOpenFreeplay={() => setShowFreeplay(true)}
           onOpenEditor={handleOpenEditor}
           onOpenSettings={() => setShowSettings(true)}
@@ -394,6 +445,7 @@ export default function App() {
           onPressLane={(laneIdx) => loopRef.current?.pressLane(laneIdx, 'touch')}
           onReleaseLane={(laneIdx) => loopRef.current?.releaseLane(laneIdx, 'touch')}
           onTriggerDodge={() => loopRef.current?.triggerDodge()}
+          onTriggerAttack={() => loopRef.current?.triggerCupAttack()}
         />
       )}
 
@@ -500,6 +552,7 @@ export default function App() {
             startSongWithOptionalCutscene(song, diff, vari);
           }}
           onPlayCustomChart={launchCustomChart}
+          onStartRandomizer={handleStartRandomizer}
           onClose={() => setShowFreeplay(false)}
         />
       )}
