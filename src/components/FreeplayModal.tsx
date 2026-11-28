@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { SONGS_CATALOG } from '../engine/songsCatalog';
 import { loadGameplayIcon } from '../engine/assetLoader';
 import { parseLegacyFNFChart, parseVSliceChart } from '../engine/chartParser';
+import { clampKeyCount, MAX_KEY_COUNT, MIN_KEY_COUNT } from '../engine/inputUtils';
 import type { DifficultyId, KeyCount, ParsedChart, SongCatalogEntry } from '../engine/types';
-import { Play, Upload, X } from 'lucide-react';
+import { Minus, Play, Plus, Upload, X } from 'lucide-react';
 
 interface FreeplayModalProps {
   selectedSong: SongCatalogEntry;
@@ -92,7 +93,7 @@ function formatFilterTabLabel(tab: string): string {
   if (tab === 'mods') return '🧩 All Mods';
   if (tab === 'mod-indiecross') return '😈 Indie Cross';
   if (tab === 'mod-davebambi') return '🌽 Dave & Bambi';
-  if (tab === 'mod-babs') return '🐴 Babs Sneed';
+  if (tab === 'mod-babs') return '🐴 Babs Seed';
   if (tab === 'mod-whitty') return '💣 Whitty';
   if (tab === 'mod-shaggy') return '⚡ Shaggy';
   if (tab === 'mod-tricky') return '🤡 Tricky';
@@ -423,17 +424,23 @@ export function FreeplayModal({
                 </div>
               )}
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-400 mb-1.5">
-                  Key Mode (4K Classic or Multi-Key Mania)
-                </label>
-                <div className="grid grid-cols-4 gap-2">
-                  {([4, 6, 7, 9] as KeyCount[]).map((kc) => (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="freeplay-keycount-range" className="font-semibold text-slate-400">
+                    🎹 Key Mode (1K – 20K Mania)
+                  </label>
+                  <span className="font-mono-num font-extrabold text-[#c24b99]">
+                    {activeModeKeys}K
+                  </span>
+                </div>
+                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                  {([4, 6, 7, 9, 12, 16, 20] as KeyCount[]).map((kc) => (
                     <button
                       key={kc}
                       type="button"
+                      data-testid={`freeplay-key-${kc}`}
                       onClick={() => onChangeKeyCount(kc)}
-                      className={`min-h-[40px] py-1.5 px-2 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                      className={`min-h-[38px] py-1 px-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
                         activeModeKeys === kc
                           ? 'bg-[#c24b99] text-white'
                           : 'bg-[#1e1830] text-slate-300 hover:bg-[#2a2242]'
@@ -442,6 +449,36 @@ export function FreeplayModal({
                       {kc}K
                     </button>
                   ))}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label="Decrease Key Mode"
+                    onClick={() => onChangeKeyCount(clampKeyCount(activeModeKeys - 1))}
+                    disabled={activeModeKeys <= MIN_KEY_COUNT}
+                    className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg bg-[#1e1830] text-white hover:bg-[#2a2242] disabled:opacity-40 cursor-pointer"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <input
+                    id="freeplay-keycount-range"
+                    type="range"
+                    min={MIN_KEY_COUNT}
+                    max={MAX_KEY_COUNT}
+                    step={1}
+                    value={activeModeKeys}
+                    onChange={(e) => onChangeKeyCount(clampKeyCount(e.target.value))}
+                    className="w-full accent-[#c24b99]"
+                  />
+                  <button
+                    type="button"
+                    aria-label="Increase Key Mode"
+                    onClick={() => onChangeKeyCount(clampKeyCount(activeModeKeys + 1))}
+                    disabled={activeModeKeys >= MAX_KEY_COUNT}
+                    className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg bg-[#1e1830] text-white hover:bg-[#2a2242] disabled:opacity-40 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
 

@@ -81,9 +81,9 @@ export function PauseModal({
           </button>
         </div>
 
-        {/* Quick Key-Count & Speed Switch */}
-        <div className="grid grid-cols-4 gap-1.5">
-          {([4, 6, 7, 9] as KeyCount[]).map((kc) => (
+        {/* Quick Key-Count Switch */}
+        <div className="grid grid-cols-6 gap-1.5">
+          {([4, 6, 7, 9, 12, 20] as KeyCount[]).map((kc) => (
             <button
               key={kc}
               type="button"

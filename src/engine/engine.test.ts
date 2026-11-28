@@ -15,6 +15,9 @@ import {
 } from './chartParser';
 import { getFramesByPrefix, parsePackerTxt, parseSparrowXml } from './sparrowParser';
 import {
+  buildMultiKeyDirections,
+  canTriggerCupAttack,
+  clampKeyCount,
   computeCameraFocusTarget,
   computeEffectiveSongTimeMs,
   computeParallaxScreenCoord,
@@ -40,7 +43,10 @@ import { resolveEffectiveVariation, resolveIconId } from './assetLoader';
 import {
   buildAllWeekVocalPool,
   createSeededRng,
+  pickDistinctRandomizerVocals,
   RANDOMIZER_KEY_COUNTS,
+  RANDOMIZER_SPRITE_POOL,
+  RANDOMIZER_STAGE_MECHANIC_POOL,
   RANDOMIZER_STAGE_POOL,
   resolveChartAudioUrls,
   resolveRandomizerOpponentMeta,
@@ -348,7 +354,7 @@ test('Multi-key preservation, audio latency sync, Psych alignment, Week 6 Roses/
   // Legacy Psych section altAnim / note kind "Alt Animation" normalizes to 'alt'
   const babsAltChart = parseLegacyFNFChart({
     song: {
-      song: 'Babs Sneed',
+      song: 'Babs Seed',
       bpm: 135,
       notes: [
         { mustHitSection: false, altAnim: true, sectionNotes: [[1000, 0, 0]] },
@@ -437,7 +443,11 @@ test('Randomizer builds full-week vocal pool and splices random charts, keys, di
   assert.ok(vocalPool.some((v) => v.url.includes('spookeez')));
   assert.ok(vocalPool.some((v) => v.url.includes('Voices-Opponent.ogg')));
   assert.ok(RANDOMIZER_STAGE_POOL.includes('devilHall'));
-  assert.deepEqual(RANDOMIZER_KEY_COUNTS, [4, 6, 7, 9]);
+  assert.equal(RANDOMIZER_KEY_COUNTS.length, 20);
+  assert.equal(RANDOMIZER_KEY_COUNTS[0], 1);
+  assert.equal(RANDOMIZER_KEY_COUNTS[19], 20);
+  assert.ok(RANDOMIZER_STAGE_MECHANIC_POOL.includes('spooky_flash'));
+  assert.ok(RANDOMIZER_SPRITE_POOL.length >= 25);
 
   const makeMockChart = (songId: string, durationMs: number, count: number) => ({
     songId,
@@ -509,12 +519,80 @@ test('Randomizer builds full-week vocal pool and splices random charts, keys, di
   assert.ok(mashed.events.some((e) => e.e === 'TriggerRandomCupShot'));
 });
 
-test('Botplay counters all Cuphead attacks & hazards cleanly and Randomizer resolves mod opponent icon/vocals without 404s', () => {
-  // Cuphead parry/super triggers at >=40% during pew barrage OR >=100% anytime
-  assert.equal(shouldBotplayTriggerCupAttack(true, 39), false);
-  assert.equal(shouldBotplayTriggerCupAttack(true, 40), true);
-  assert.equal(shouldBotplayTriggerCupAttack(false, 80), false);
-  assert.equal(shouldBotplayTriggerCupAttack(false, 100), true);
+test('Botplay counters all Cuphead attacks without cooldown spam, supports 1K-20K keys, mixes distinct vocals, and preserves GF Sing', () => {
+  // Cuphead attack triggers ONLY at 100% card charge with zero cooldown (prevents spam in manual & Botplay!)
+  assert.equal(canTriggerCupAttack(99, 0), false);
+  assert.equal(canTriggerCupAttack(100, 500), false);
+  assert.equal(canTriggerCupAttack(100, 0), true);
+  assert.equal(shouldBotplayTriggerCupAttack(true, 39, 0), false);
+  assert.equal(shouldBotplayTriggerCupAttack(true, 99, 0), false);
+  assert.equal(shouldBotplayTriggerCupAttack(true, 100, 1200), false);
+  assert.equal(shouldBotplayTriggerCupAttack(true, 100, 0), true);
+  assert.equal(shouldBotplayTriggerCupAttack(false, 100, 0), true);
+
+  // Full 1K..20K key mode expansion & bounded 1280px strumline geometry
+  assert.equal(clampKeyCount(0), 1);
+  assert.equal(clampKeyCount(25), 20);
+  for (const kc of [1, 2, 3, 5, 10, 15, 20]) {
+    assert.equal(buildMultiKeyDirections(kc).length, kc);
+    const specs = getKeyLaneSpecs(kc);
+    assert.equal(specs.length, kc);
+    const metrics = getStrumlineMetrics(kc, 1280, false);
+    const plrRight = metrics.playerBaseX + (kc - 1) * metrics.spacing;
+    assert.ok(metrics.opponentBaseX >= 20, `${kc}K opponentBaseX >= 20`);
+    assert.ok(plrRight <= 1260, `${kc}K player right <= 1260`);
+    const expanded = expandNotesToKeyCount(
+      [
+        {
+          id: 'k1',
+          timeMs: 1000,
+          lane: 0,
+          direction: 0,
+          isPlayer: true,
+          sustainLengthMs: 0,
+          hit: false,
+          missed: false,
+          sustainProgressMs: 0,
+          holding: false,
+          sustainCompleted: false,
+        },
+      ],
+      kc
+    );
+    assert.ok(expanded[0].lane >= 0 && expanded[0].lane < kc);
+  }
+
+  // Randomizer picks player/opponent vocals distinct from base song instrumental
+  const distinct = pickDistinctRandomizerVocals({
+    baseSongId: 'devils-gambit',
+    baseInstUrl: '/api/gh/brightfyregit/Indie-Cross-Public/master/assets/songs/devils-gambit/Inst.ogg',
+    playerPool: [
+      '/api/gh/brightfyregit/Indie-Cross-Public/master/assets/songs/devils-gambit/Voices.ogg',
+      '/api/fnf/songs/bopeebo/Voices-bf.mp3',
+    ],
+    opponentPool: [
+      '/api/gh/brightfyregit/Indie-Cross-Public/master/assets/songs/devils-gambit/Voices.ogg',
+      '/api/fnf/songs/spookeez/Voices-spooky.mp3',
+    ],
+    rng: createSeededRng(7),
+  });
+  assert.equal(distinct.playerVocalsUrl, '/api/fnf/songs/bopeebo/Voices-bf.mp3');
+  assert.equal(distinct.opponentVocalsUrl, '/api/fnf/songs/spookeez/Voices-spooky.mp3');
+
+  // 'GF Sing' legacy note type maps to 'gf' so Babs Sneed / Cheerleader notes trigger GF singing
+  const gfChart = parseLegacyFNFChart({
+    song: {
+      song: 'GF Test',
+      bpm: 120,
+      notes: [
+        {
+          mustHitSection: true,
+          sectionNotes: [[500, 0, 0, 'GF Sing']],
+        },
+      ],
+    },
+  });
+  assert.equal(gfChart.notes[0].kind, 'gf');
 
   // Hazard mines detected across base + mod note kinds while orange_bone/parry/heal remain playable
   assert.equal(isHazardMineKind('hurt'), true);

@@ -7,13 +7,24 @@ export interface ContainedRect {
   height: number;
 }
 
+export const MIN_KEY_COUNT = 1;
+export const MAX_KEY_COUNT = 20;
+
+export function clampKeyCount(raw: unknown): KeyCount {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 4;
+  return Math.max(MIN_KEY_COUNT, Math.min(MAX_KEY_COUNT, Math.round(n)));
+}
+
 export interface LaneVisualSpec {
   laneIdx: number;
-  direction: NoteDirection; // 0: Left, 1: Down, 2: Up, 3: Right (for Sparrow sprite & color)
+  direction: NoteDirection; // 0: Left, 1: Down, 2: Up, 3: Right (for Sparrow sprite & fallback)
   color: string;
   label: string;
   keyHint: string;
   isCenterDiamond?: boolean;
+  ekColorName?: string;
+  hueRotateDeg?: number;
 }
 
 export interface StrumlineMetrics {
@@ -37,49 +48,59 @@ const DIR_LABELS: Record<NoteDirection, string> = {
   3: 'R',
 };
 
-export const MULTI_KEY_DIRECTIONS: Record<KeyCount, NoteDirection[]> = {
-  4: [0, 1, 2, 3],
-  6: [0, 2, 3, 0, 1, 3],
-  7: [0, 2, 3, 2, 0, 1, 3],
-  9: [0, 1, 2, 3, 2, 0, 1, 2, 3],
-};
+const EK_PALETTE: Array<{ name: string; color: string; label: string; hue: number }> = [
+  { name: 'purple', color: '#c24b99', label: 'L', hue: 0 },
+  { name: 'blue', color: '#00ffff', label: 'D', hue: 0 },
+  { name: 'green', color: '#12fa05', label: 'U', hue: 0 },
+  { name: 'red', color: '#f9393f', label: 'R', hue: 0 },
+  { name: 'white', color: '#f9cf51', label: '★', hue: 0 },
+  { name: 'yellow', color: '#facc15', label: 'Y', hue: 0 },
+  { name: 'violet', color: '#a855f7', label: 'V', hue: 0 },
+  { name: 'darkred', color: '#dc2626', label: 'B', hue: 0 },
+  { name: 'dark', color: '#1e3a8a', label: 'N', hue: 0 },
+  { name: 'orange', color: '#fb923c', label: 'O', hue: 0 },
+  { name: 'blue', color: '#2dd4bf', label: 'T', hue: 145 },
+  { name: 'green', color: '#a3e635', label: 'M', hue: 38 },
+  { name: 'purple', color: '#f472b6', label: 'P', hue: 48 },
+  { name: 'yellow', color: '#fde047', label: 'G', hue: 22 },
+  { name: 'red', color: '#fb7185', label: 'C', hue: 330 },
+  { name: 'violet', color: '#818cf8', label: 'I', hue: 300 },
+  { name: 'orange', color: '#f59e0b', label: 'A', hue: 195 },
+  { name: 'white', color: '#e2e8f0', label: 'W', hue: 120 },
+  { name: 'darkred', color: '#991b1b', label: 'K', hue: 260 },
+  { name: 'dark', color: '#0ea5e9', label: 'S', hue: 210 },
+];
 
-const MULTI_KEY_CODES: Record<KeyCount, Array<string[]>> = {
-  4: [
-    ['KeyD', 'ArrowLeft'],
-    ['KeyF', 'ArrowDown'],
-    ['KeyJ', 'ArrowUp'],
-    ['KeyK', 'ArrowRight'],
-  ],
-  6: [
-    ['KeyS'],
-    ['KeyD'],
-    ['KeyF'],
-    ['KeyJ'],
-    ['KeyK'],
-    ['KeyL'],
-  ],
-  7: [
-    ['KeyS'],
-    ['KeyD'],
-    ['KeyF'],
-    ['Space'],
-    ['KeyJ'],
-    ['KeyK'],
-    ['KeyL'],
-  ],
-  9: [
-    ['KeyA'],
-    ['KeyS'],
-    ['KeyD'],
-    ['KeyF'],
-    ['Space'],
-    ['KeyH', 'KeyJ'],
-    ['KeyJ', 'KeyK'],
-    ['KeyK', 'KeyL'],
-    ['KeyL', 'Semicolon'],
-  ],
-};
+export function buildMultiKeyDirections(rawCount: KeyCount): NoteDirection[] {
+  const kc = clampKeyCount(rawCount);
+  if (kc === 4) return [0, 1, 2, 3];
+  if (kc === 6) return [0, 2, 3, 0, 1, 3];
+  if (kc === 7) return [0, 2, 3, 2, 0, 1, 3];
+  if (kc === 9) return [0, 1, 2, 3, 2, 0, 1, 2, 3];
+
+  const out: NoteDirection[] = [];
+  const hasCenter = kc % 2 === 1;
+  const centerIdx = hasCenter ? Math.floor(kc / 2) : -1;
+  for (let i = 0; i < kc; i++) {
+    if (i === centerIdx) {
+      out.push(2);
+    } else if (!hasCenter) {
+      out.push((i % 4) as NoteDirection);
+    } else if (i < centerIdx) {
+      out.push((i % 4) as NoteDirection);
+    } else {
+      out.push(((i - centerIdx - 1) % 4) as NoteDirection);
+    }
+  }
+  return out;
+}
+
+export const MULTI_KEY_DIRECTIONS: Record<number, NoteDirection[]> = Object.fromEntries(
+  Array.from({ length: MAX_KEY_COUNT }, (_, idx) => {
+    const kc = idx + 1;
+    return [kc, buildMultiKeyDirections(kc)];
+  })
+);
 
 const PRESET_4K_CODES: Record<KeybindPreset, Array<string[]>> = {
   dfjk: [
@@ -115,25 +136,42 @@ const PRESET_4K_HINTS: Record<KeybindPreset, string[]> = {
   zxcv: ['Z', 'X', 'C', 'V'],
 };
 
-const MULTI_KEY_HINTS: Record<KeyCount, string[]> = {
-  4: ['D', 'F', 'J', 'K'],
-  6: ['S', 'D', 'F', 'J', 'K', 'L'],
-  7: ['S', 'D', 'F', '⎵', 'J', 'K', 'L'],
-  9: ['A', 'S', 'D', 'F', '⎵', 'J', 'K', 'L', ';'],
+const MULTI_KEY_CODES_BY_COUNT: Record<number, Array<string[]>> = {
+  1: [['Space']],
+  2: [['KeyF'], ['KeyJ']],
+  3: [['KeyD'], ['Space'], ['KeyK']],
+  6: [['KeyS'], ['KeyD'], ['KeyF'], ['KeyJ'], ['KeyK'], ['KeyL']],
+  7: [['KeyS'], ['KeyD'], ['KeyF'], ['Space'], ['KeyJ'], ['KeyK'], ['KeyL']],
+  8: [['KeyA'], ['KeyS'], ['KeyD'], ['KeyF'], ['KeyJ'], ['KeyK'], ['KeyL'], ['Semicolon']],
+  9: [['KeyA'], ['KeyS'], ['KeyD'], ['KeyF'], ['Space'], ['KeyJ'], ['KeyK'], ['KeyL'], ['Semicolon']],
 };
 
-// Distinct clean 9K key map without overlapping H/J/K/L collisions
-const CLEAN_9K_CODES: Array<string[]> = [
-  ['KeyA'],
-  ['KeyS'],
-  ['KeyD'],
-  ['KeyF'],
-  ['Space'],
-  ['KeyJ'],
-  ['KeyK'],
-  ['KeyL'],
-  ['Semicolon'],
-];
+const LEFT_ERGONOMIC_CODES = ['KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyZ'];
+const RIGHT_ERGONOMIC_CODES = ['KeyJ', 'KeyK', 'KeyL', 'Semicolon', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'KeyM'];
+
+const KEY_CODE_LABEL: Record<string, string> = {
+  Space: '⎵',
+  Semicolon: ';',
+};
+
+function codeToShortHint(code: string): string {
+  if (KEY_CODE_LABEL[code]) return KEY_CODE_LABEL[code];
+  if (code.startsWith('Key')) return code.slice(3);
+  return code;
+}
+
+function getMultiKeyCodeGroups(kc: KeyCount): Array<string[]> {
+  if (MULTI_KEY_CODES_BY_COUNT[kc]) return MULTI_KEY_CODES_BY_COUNT[kc];
+  const hasCenter = kc % 2 === 1;
+  const sideCount = Math.floor(kc / 2);
+  // Pick outer-to-inner from LEFT_ERGONOMIC_CODES (tail first so home row ASDF comes first on smaller counts)
+  const leftSlice = LEFT_ERGONOMIC_CODES.slice(LEFT_ERGONOMIC_CODES.length - sideCount);
+  const rightSlice = RIGHT_ERGONOMIC_CODES.slice(0, sideCount);
+  const groups: Array<string[]> = leftSlice.map((c) => [c]);
+  if (hasCenter) groups.push(['Space']);
+  for (const c of rightSlice) groups.push([c]);
+  return groups;
+}
 
 /**
  * Determines whether a loaded FNF character sprite should be horizontally flipped.
@@ -146,20 +184,37 @@ export function shouldFlipCharacter(isPlayerSlot: boolean, configFlipX?: boolean
 }
 
 /**
- * Computes visual specs (sprite direction, color, label, key hint) for each lane in 4K/6K/7K/9K.
+ * Computes visual specs (sprite direction, EK skin color name, hue offset, label, key hint) for 1K..20K.
  */
 export function getKeyLaneSpecs(keyCount: KeyCount, preset: KeybindPreset = 'dfjk'): LaneVisualSpec[] {
-  const dirs = MULTI_KEY_DIRECTIONS[keyCount];
-  const hints = keyCount === 4 ? PRESET_4K_HINTS[preset] : MULTI_KEY_HINTS[keyCount];
+  const kc = clampKeyCount(keyCount);
+  const dirs = buildMultiKeyDirections(kc);
+  const hints =
+    kc === 4
+      ? PRESET_4K_HINTS[preset]
+      : getMultiKeyCodeGroups(kc).map((g) => codeToShortHint(g[0]));
+
+  const hasCenter = kc % 2 === 1;
+  const centerIdx = hasCenter ? Math.floor(kc / 2) : -1;
+
   return dirs.map((direction, laneIdx) => {
-    const isCenterDiamond = (keyCount === 7 && laneIdx === 3) || (keyCount === 9 && laneIdx === 4);
+    const isCenterDiamond = kc >= 3 && hasCenter && laneIdx === centerIdx;
+    const ekSpec =
+      kc <= 4 && !isCenterDiamond
+        ? EK_PALETTE[direction]
+        : isCenterDiamond
+          ? EK_PALETTE[4] // white star
+          : EK_PALETTE[(laneIdx + (laneIdx >= centerIdx && hasCenter ? 1 : 0)) % EK_PALETTE.length];
+
     return {
       laneIdx,
       direction,
-      color: isCenterDiamond ? '#f9cf51' : DIR_COLORS[direction],
-      label: isCenterDiamond ? '★' : DIR_LABELS[direction],
-      keyHint: hints[laneIdx] || '',
+      color: isCenterDiamond ? '#f9cf51' : kc > 4 ? ekSpec.color : DIR_COLORS[direction],
+      label: isCenterDiamond ? '★' : kc > 9 ? ekSpec.label : DIR_LABELS[direction],
+      keyHint: hints[laneIdx] || String(laneIdx + 1),
       isCenterDiamond,
+      ekColorName: ekSpec.name,
+      hueRotateDeg: ekSpec.hue,
     };
   });
 }
@@ -168,13 +223,9 @@ export function getKeyLaneSpecs(keyCount: KeyCount, preset: KeybindPreset = 'dfj
  * Builds KeyboardEvent.code -> lane index (0..keyCount-1) lookup map.
  */
 export function buildKeyCodeMap(keyCount: KeyCount, preset: KeybindPreset): Record<string, number> {
+  const kc = clampKeyCount(keyCount);
   const map: Record<string, number> = {};
-  const groups =
-    keyCount === 4
-      ? PRESET_4K_CODES[preset]
-      : keyCount === 9
-        ? CLEAN_9K_CODES
-        : MULTI_KEY_CODES[keyCount];
+  const groups = kc === 4 ? PRESET_4K_CODES[preset] : getMultiKeyCodeGroups(kc);
 
   groups.forEach((codes, laneIdx) => {
     for (const code of codes) {
@@ -185,30 +236,65 @@ export function buildKeyCodeMap(keyCount: KeyCount, preset: KeybindPreset): Reco
 }
 
 /**
- * Computes strumline spacing, scale, and base X positions for 4K / 6K / 7K / 9K.
+ * Computes strumline spacing, scale, and base X positions cleanly for any 1K..20K key count.
  */
 export function getStrumlineMetrics(
   keyCount: KeyCount,
   virtualWidth: number,
   middlescroll: boolean
 ): StrumlineMetrics {
-  const spacing = keyCount === 4 ? 112 : keyCount === 6 ? 76 : keyCount === 7 ? 64 : 46;
-  const noteScale = keyCount === 4 ? 0.68 : keyCount === 6 ? 0.50 : keyCount === 7 ? 0.43 : 0.32;
-  const groupSpan = (keyCount - 1) * spacing;
+  const kc = clampKeyCount(keyCount);
+  let spacing = 112;
+  let noteScale = 0.68;
+
+  if (kc === 4) {
+    spacing = 112;
+    noteScale = 0.68;
+  } else if (kc < 4) {
+    spacing = 112;
+    noteScale = 0.68;
+  } else if (kc === 5) {
+    spacing = 90;
+    noteScale = 0.56;
+  } else if (kc === 6) {
+    spacing = 76;
+    noteScale = 0.50;
+  } else if (kc === 7) {
+    spacing = 64;
+    noteScale = 0.43;
+  } else if (kc === 8) {
+    spacing = 54;
+    noteScale = 0.37;
+  } else if (kc === 9) {
+    spacing = 46;
+    noteScale = 0.32;
+  } else {
+    // 10K .. 20K: fit smoothly inside 510px per group with clean center separator
+    spacing = Math.max(25, Math.floor(500 / Math.max(1, kc - 1)));
+    noteScale = Math.max(0.165, Number((spacing / 145).toFixed(3)));
+  }
+
+  const groupSpan = (kc - 1) * spacing;
 
   if (middlescroll) {
-    const playerBaseX = (virtualWidth - groupSpan) * 0.5;
+    const midSpacing = kc > 9 ? Math.min(48, Math.floor(960 / Math.max(1, kc - 1))) : spacing;
+    const midScale = kc > 9 ? Math.max(0.24, Number((midSpacing / 145).toFixed(3))) : noteScale;
+    const midSpan = (kc - 1) * midSpacing;
+    const playerBaseX = (virtualWidth - midSpan) * 0.5;
     return {
-      spacing,
-      noteScale,
+      spacing: midSpacing,
+      noteScale: midScale,
       playerBaseX,
       opponentBaseX: 72,
     };
   }
 
-  const margin = keyCount === 9 ? 54 : keyCount >= 6 ? 68 : 95;
-  const opponentBaseX = margin;
-  const playerBaseX = virtualWidth - margin - groupSpan;
+  const margin = kc >= 10 ? 32 : kc === 9 ? 54 : kc >= 6 ? 68 : 95;
+  const opponentBaseX = kc <= 3 ? margin + (4 - kc) * 48 : margin;
+  const playerBaseX =
+    kc <= 3
+      ? virtualWidth - margin - (4 - kc) * 48 - groupSpan
+      : virtualWidth - margin - groupSpan;
   return {
     spacing,
     noteScale,
@@ -218,12 +304,12 @@ export function getStrumlineMetrics(
 }
 
 /**
- * Remaps / expands standard 4K chart notes deterministically into 6K / 7K / 9K lanes
- * (inspired by Leather Engine's mania/multi-key converter), while preserving native
- * multi-key charts untouched.
+ * Remaps / expands chart notes deterministically into any 1K..20K target key count,
+ * preserving native multi-key charts when compatible and spreading 4K charts across all lanes.
  */
 export function expandNotesToKeyCount(notes: ChartNote[], targetKeyCount: KeyCount): ChartNote[] {
-  if (targetKeyCount === 4) {
+  const kc = clampKeyCount(targetKeyCount);
+  if (kc === 4) {
     return notes.map((n) => ({
       ...n,
       lane: (n.lane % 4) + (n.isPlayer ? 0 : 4),
@@ -231,53 +317,75 @@ export function expandNotesToKeyCount(notes: ChartNote[], targetKeyCount: KeyCou
     }));
   }
 
-  const dirs = MULTI_KEY_DIRECTIONS[targetKeyCount];
-  // Check if chart already contains native multi-key lanes (>= 4 on either side)
-  const hasNativeMulti = notes.some((n) => (n.isPlayer ? n.lane >= 4 : n.lane >= 8));
-  if (hasNativeMulti) {
+  const dirs = buildMultiKeyDirections(kc);
+  const maxPlayerLane = notes.reduce((m, n) => (n.isPlayer ? Math.max(m, n.lane) : m), 0);
+
+  // If chart already has native multi-key notes above 4K and matches target, preserve directly
+  if (maxPlayerLane >= 4 && kc >= maxPlayerLane + 1) {
     return notes.map((n) => {
-      const localLane = Math.max(0, Math.min(targetKeyCount - 1, n.isPlayer ? n.lane : n.lane - targetKeyCount));
+      const localLane = Math.max(0, Math.min(kc - 1, n.isPlayer ? n.lane : n.lane % kc));
       return {
         ...n,
-        lane: n.isPlayer ? localLane : localLane + targetKeyCount,
+        lane: n.isPlayer ? localLane : localLane + kc,
         direction: dirs[localLane] ?? n.direction,
       };
     });
   }
 
-  // Spread 4K chart notes across EVERY lane in 6K / 7K / 9K and add rhythmic multi-key doubles on heavy beats
-  const lanePools: Record<KeyCount, Record<number, number[]>> = {
-    4: { 0: [0], 1: [1], 2: [2], 3: [3] },
+  const presetPools: Record<number, Record<number, number[]>> = {
+    1: { 0: [0], 1: [0], 2: [0], 3: [0] },
+    2: { 0: [0], 1: [0], 2: [1], 3: [1] },
+    3: { 0: [0], 1: [1], 2: [1], 3: [2] },
     6: { 0: [0, 3], 1: [4, 1], 2: [1, 4], 3: [2, 5] },
     7: { 0: [0, 4], 1: [5, 3], 2: [1, 3], 3: [2, 6] },
     9: { 0: [0, 5], 1: [1, 6], 2: [2, 4, 7], 3: [3, 8] },
   };
 
-  const pool = lanePools[targetKeyCount];
+  let pool: Record<number, number[]>;
+  if (presetPools[kc]) {
+    pool = presetPools[kc];
+  } else {
+    pool = { 0: [], 1: [], 2: [], 3: [] };
+    for (let l = 0; l < kc; l++) {
+      const d = dirs[l] ?? (l % 4);
+      pool[d].push(l);
+    }
+    for (let d = 0; d < 4; d++) {
+      if (pool[d].length === 0) pool[d].push(d % kc);
+    }
+  }
+
   const expanded: ChartNote[] = [];
+  const seenKey = new Set<string>();
   const dirCounters = [0, 0, 0, 0];
 
   for (let idx = 0; idx < notes.length; idx++) {
     const note = notes[idx];
-    const dir4 = note.direction % 4;
-    const candidates = pool[dir4] || [dir4];
+    const dir4 = ((note.direction ?? note.lane) % 4 + 4) % 4;
+    const candidates = pool[dir4] || [dir4 % kc];
     const cIdx = dirCounters[dir4]++;
     const pickedLocal = candidates[cIdx % candidates.length];
+    const mappedLane = note.isPlayer ? pickedLocal : pickedLocal + kc;
+
+    // When compressing >4K down into 1K/2K/3K, skip exact duplicate chord collisions on the same ms+lane
+    const dedupeKey = `${Math.round(note.timeMs)}:${mappedLane}`;
+    if (kc < 4 && seenKey.has(dedupeKey)) {
+      continue;
+    }
+    seenKey.add(dedupeKey);
 
     expanded.push({
       ...note,
-      lane: note.isPlayer ? pickedLocal : pickedLocal + targetKeyCount,
+      lane: mappedLane,
       direction: dirs[pickedLocal] ?? note.direction,
     });
 
-    // For 7K / 9K conversions of sparser 4K charts, also add an extra split chord note every 4th note
-    // so all extra lanes see steady action across the entire chart
-    if (candidates.length > 1 && idx % 4 === 2 && note.sustainLengthMs === 0) {
+    if (candidates.length > 1 && idx % (kc > 10 ? 3 : 4) === 2 && note.sustainLengthMs === 0) {
       const partnerLocal = candidates[(cIdx + 1) % candidates.length];
       expanded.push({
         ...note,
         id: `${note.id}-mk`,
-        lane: note.isPlayer ? partnerLocal : partnerLocal + targetKeyCount,
+        lane: note.isPlayer ? partnerLocal : partnerLocal + kc,
         direction: dirs[partnerLocal] ?? note.direction,
       });
     }
@@ -608,12 +716,25 @@ export function shouldDrawShaggySoloLegs(characterId: string, animName: string):
 }
 
 /**
- * Returns true when Botplay should activate Cuphead's Card Parry / Super Counter Attack:
- * either immediately at >=40% card meter while Cuphead is shooting pew projectiles,
- * or at 100% full super charge.
+ * Returns true when a Cuphead Card / Counter Attack is allowed (requires full 100% card meter
+ * and zero active cooldown so neither manual input nor Botplay can spam-trigger attacks).
  */
-export function shouldBotplayTriggerCupAttack(cupPewActive: boolean, cupCardPct: number): boolean {
-  return (cupPewActive && cupCardPct >= 40) || cupCardPct >= 100;
+export function canTriggerCupAttack(cupCardPct: number, attackCooldownMs = 0): boolean {
+  return cupCardPct >= 100 && attackCooldownMs <= 0;
+}
+
+/**
+ * Returns true when Botplay should activate Cuphead's Card Counter Attack:
+ * requires full card charge (100%) and zero cooldown, prioritizing countering active pew barrages
+ * or firing immediately once charged without spamming.
+ */
+export function shouldBotplayTriggerCupAttack(
+  cupPewActive: boolean,
+  cupCardPct: number,
+  attackCooldownMs = 0
+): boolean {
+  if (!canTriggerCupAttack(cupCardPct, attackCooldownMs)) return false;
+  return cupPewActive || cupCardPct >= 100;
 }
 
 /**

@@ -12,7 +12,7 @@ import type {
   SongCatalogEntry,
 } from './types';
 
-export const RANDOMIZER_KEY_COUNTS: KeyCount[] = [4, 6, 7, 9];
+export const RANDOMIZER_KEY_COUNTS: KeyCount[] = Array.from({ length: 20 }, (_, i) => i + 1);
 
 export const RANDOMIZER_DIFFICULTIES: DifficultyId[] = [
   'easy',
@@ -137,6 +137,115 @@ export const RANDOMIZER_MECHANIC_POOL: string[] = [
   'hey',
   'dodge',
   'alt',
+];
+
+export const RANDOMIZER_STAGE_MECHANIC_POOL: string[] = [
+  'spooky_flash',
+  'philly_train',
+  'limo_car',
+  'stress_tankmen',
+  'weekend_spraycan',
+  'sserafim_fx',
+  'ut_battle',
+  'cup_attacks',
+  'bone_dodge',
+];
+
+export interface RandomSpritePoolEntry {
+  url: string;
+  kind: 'image' | 'sparrow' | 'animate';
+  label: string;
+}
+
+/**
+ * Comprehensive pool of sprites across the entire engine codebase (official weeks, collabs, local mods, GitHub mods)
+ * so Randomizer can turn ANY background, character, or note into ANY sprite in the engine.
+ */
+export const RANDOMIZER_SPRITE_POOL: RandomSpritePoolEntry[] = [
+  // Official Week stages, props & characters
+  { url: 'week1/images/stageback.png', kind: 'image', label: 'Stage Back (Week 1)' },
+  { url: 'week1/images/stagecurtains.png', kind: 'image', label: 'Stage Curtains (Week 1)' },
+  { url: 'week2/images/halloween_bg', kind: 'sparrow', label: 'Spooky Mansion Lightning' },
+  { url: 'week3/images/philly/sky.png', kind: 'image', label: 'Philly Skyline' },
+  { url: 'week3/images/philly/train.png', kind: 'image', label: 'Philly Train' },
+  { url: 'week4/images/limo/limoSunset.png', kind: 'image', label: 'Limo Sunset' },
+  { url: 'week4/images/limo/bgLimo', kind: 'sparrow', label: 'Background Limo' },
+  { url: 'week4/images/limo/fastCarLol.png', kind: 'image', label: 'Fast Car' },
+  { url: 'week5/images/christmas/bgWalls.png', kind: 'image', label: 'Mall Xmas Walls' },
+  { url: 'week5/images/christmas/evilBG.png', kind: 'image', label: 'Evil Mall BG' },
+  { url: 'week6/images/weeb/weebSky.png', kind: 'image', label: 'Pixel School Sky' },
+  { url: 'week6/images/weeb/evilSchoolBG.png', kind: 'image', label: 'Evil School BG' },
+  { url: 'week7/images/tankSky.png', kind: 'image', label: 'Tankman Battlefield Sky' },
+  { url: 'week7/images/tankmanKilled1', kind: 'sparrow', label: 'Running Tankmen' },
+  { url: 'weekend1/images/SpraycanPile.png', kind: 'image', label: 'Spraycan Pile' },
+  { url: 'sserafim/images/floor.png', kind: 'image', label: 'SSERAFIM Diner' },
+  { url: 'sserafim/images/dust/dustMid.png', kind: 'image', label: 'SSERAFIM Glow Dust' },
+  { url: 'shared/images/characters/BOYFRIEND', kind: 'sparrow', label: 'Boyfriend Sheet' },
+  { url: 'shared/images/characters/DADDY_DEAREST', kind: 'sparrow', label: 'Daddy Dearest Sheet' },
+  { url: 'shared/images/characters/GF_assets', kind: 'sparrow', label: 'Girlfriend Sheet' },
+  { url: 'shared/images/characters/spooky_kids_assets', kind: 'sparrow', label: 'Skid & Pump Sheet' },
+  { url: 'shared/images/characters/Pico_FNF_assetss', kind: 'sparrow', label: 'Pico Sheet' },
+  { url: 'shared/images/characters/Mom_Assets', kind: 'sparrow', label: 'Mommy Mearest Sheet' },
+  { url: 'shared/images/characters/tankmanCaptain', kind: 'sparrow', label: 'Tankman Sheet' },
+  // Note atlases
+  { url: 'preload/images/NOTE_assets', kind: 'sparrow', label: 'Classic Notes' },
+  {
+    url: resolveGithubModUrl('TheZoroForce240/FNF-Extra-Keys-V2', 'master', 'assets/shared/images/noteassets/NOTE_assets'),
+    kind: 'sparrow',
+    label: 'Extra Keys Notes',
+  },
+  // Indie Cross (Cuphead, Sans, Bendy)
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/BG-00.png'),
+    kind: 'image',
+    label: 'Inkwell Meadow',
+  },
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/nightmarecupbg.png'),
+    kind: 'image',
+    label: 'Devil Hall BG',
+  },
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/Cardcrap'),
+    kind: 'sparrow',
+    label: 'Cuphead Cards',
+  },
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/Cuphead Hadoken'),
+    kind: 'sparrow',
+    label: 'Cuphead Hadoken',
+  },
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/hall.png'),
+    kind: 'image',
+    label: 'Judgement Hall',
+  },
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/Gaster_blasterss'),
+    kind: 'sparrow',
+    label: 'Gaster Blaster',
+  },
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/battleUI/battle.png'),
+    kind: 'image',
+    label: 'Undertale Box',
+  },
+  {
+    url: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/BACKBACKgROUND.png'),
+    kind: 'image',
+    label: 'Ink Studio BG',
+  },
+  // Mod characters & Babs Sneed / Whitty / Shaggy / Tricky / Garcello / Dave & Bambi
+  { url: '/mods/babs-sneed/The Real Babs Seed Song/images/sky.png', kind: 'image', label: 'Ponyville Sky' },
+  { url: '/mods/babs-sneed/The Real Babs Seed Song/images/house.png', kind: 'image', label: 'Babs House' },
+  { url: '/mods/babs-sneed/The Real Babs Seed Song/images/characters/tiara', kind: 'sparrow', label: 'Tiara Sprite' },
+  { url: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/whittyBack.png'), kind: 'image', label: 'Back Alley BG' },
+  { url: resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/WhittyCrazy'), kind: 'sparrow', label: 'Ballistic Whitty' },
+  { url: resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/OBG/sky.png'), kind: 'image', label: 'God Eater Sky' },
+  { url: resolveGithubModUrl('FirePlayz132/FnfVsTricky', 'main', 'assets/clown/images/tricky'), kind: 'sparrow', label: 'Tricky Clown' },
+  { url: resolveGithubModUrl('Superman60201/garcello', 'main', 'assets/shared/images/garcelloghosty_assets'), kind: 'sparrow', label: 'Ghost Garcello' },
+  { url: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/redsky.png'), kind: 'image', label: '3D Red Sky Void' },
+  { url: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/unfair_bambi'), kind: 'sparrow', label: 'Unfair Expunged' },
 ];
 
 export interface RandomizedMashupResult {
@@ -300,6 +409,70 @@ export function resolveRandomizerOpponentMeta(opponentId: string): {
   };
 }
 
+export function isAudioUrlFromSong(url: string | undefined, songId: string, instUrl?: string): boolean {
+  if (!url) return false;
+  const lower = url.toLowerCase();
+  const idLower = (songId || '').toLowerCase();
+  if (idLower && (lower.includes(`/songs/${idLower}/`) || lower.includes(`/${idLower}/`))) {
+    return true;
+  }
+  if (instUrl) {
+    const instDir = instUrl.slice(0, instUrl.lastIndexOf('/') + 1).toLowerCase();
+    if (instDir.length > 8 && lower.startsWith(instDir)) return true;
+  }
+  return false;
+}
+
+export function pickDistinctRandomizerVocals(params: {
+  baseSongId: string;
+  baseInstUrl?: string;
+  playerPool: string[];
+  opponentPool: string[];
+  fallbackPlayerUrl?: string;
+  fallbackOpponentUrl?: string;
+  rng: () => number;
+}): { playerVocalsUrl?: string; opponentVocalsUrl?: string } {
+  const {
+    baseSongId,
+    baseInstUrl,
+    playerPool,
+    opponentPool,
+    fallbackPlayerUrl,
+    fallbackOpponentUrl,
+    rng,
+  } = params;
+
+  const nonMatchingPlayer = playerPool.filter((u) => !isAudioUrlFromSong(u, baseSongId, baseInstUrl));
+  const nonMatchingOpp = opponentPool.filter((u) => !isAudioUrlFromSong(u, baseSongId, baseInstUrl));
+
+  const effectivePlayerPool = nonMatchingPlayer.length > 0 ? nonMatchingPlayer : playerPool;
+  const playerVocalsUrl =
+    effectivePlayerPool.length > 0 ? pickRandom(effectivePlayerPool, rng) : fallbackPlayerUrl;
+
+  const playerSongDir = playerVocalsUrl
+    ? playerVocalsUrl.slice(0, playerVocalsUrl.lastIndexOf('/') + 1).toLowerCase()
+    : '';
+  const distinctOppFromDifferentSong = nonMatchingOpp.filter(
+    (u) => u !== playerVocalsUrl && (!playerSongDir || !u.toLowerCase().startsWith(playerSongDir))
+  );
+  const distinctOpp = nonMatchingOpp.filter((u) => u !== playerVocalsUrl);
+  const effectiveOppPool =
+    distinctOppFromDifferentSong.length > 0
+      ? distinctOppFromDifferentSong
+      : distinctOpp.length > 0
+        ? distinctOpp
+        : opponentPool.filter((u) => u !== playerVocalsUrl);
+
+  const opponentVocalsUrl =
+    effectiveOppPool.length > 0
+      ? pickRandom(effectiveOppPool, rng)
+      : fallbackOpponentUrl !== playerVocalsUrl
+        ? fallbackOpponentUrl
+        : undefined;
+
+  return { playerVocalsUrl, opponentVocalsUrl };
+}
+
 export interface SpliceRandomChartParams {
   baseChart: ParsedChart;
   donorCharts: ParsedChart[];
@@ -314,8 +487,12 @@ export interface SpliceRandomChartParams {
   scrollSpeed: number;
   modchartPreset: ModchartPreset;
   enabledMechanics: string[];
+  stageMechanics?: string[];
   enableDodgeEvents: boolean;
   enableCupPew: boolean;
+  randomBgSpriteUrl?: string;
+  randomNoteSpriteUrl?: string;
+  randomCharSprites?: { bf?: string; dad?: string; gf?: string };
   rng?: () => number;
 }
 
@@ -334,8 +511,12 @@ export function spliceRandomChartData(params: SpliceRandomChartParams): ParsedCh
     scrollSpeed,
     modchartPreset,
     enabledMechanics,
+    stageMechanics = [],
     enableDodgeEvents,
     enableCupPew,
+    randomBgSpriteUrl,
+    randomNoteSpriteUrl,
+    randomCharSprites,
     rng = Math.random,
   } = params;
 
@@ -526,6 +707,14 @@ export function spliceRandomChartData(params: SpliceRandomChartParams): ParsedCh
     notes: expanded,
     events,
     durationMs: targetDurationMs,
+    randomMechanics: [
+      ...stageMechanics,
+      ...(enableDodgeEvents ? ['bone_dodge'] : []),
+      ...(enableCupPew ? ['cup_attacks'] : []),
+    ],
+    randomBgSpriteUrl,
+    randomNoteSpriteUrl,
+    randomCharSprites,
   };
 }
 
@@ -600,14 +789,17 @@ export async function generateRandomizedMashup(seed = Date.now()): Promise<Rando
     ])
   );
 
-  const pickedPlayerVocal =
-    playerVocalPool.length > 0 ? pickRandom(playerVocalPool, rng) : resolveChartAudioUrls(baseChart).playerVocalsUrl;
-  let pickedOpponentVocal =
-    opponentVocalPool.length > 0 ? pickRandom(opponentVocalPool, rng) : resolveChartAudioUrls(baseChart).opponentVocalsUrl;
-  if (opponentVocalPool.length > 1 && pickedOpponentVocal === pickedPlayerVocal) {
-    const alt = opponentVocalPool.filter((u) => u !== pickedPlayerVocal);
-    if (alt.length > 0) pickedOpponentVocal = pickRandom(alt, rng);
-  }
+  const baseAudio = resolveChartAudioUrls(baseChart);
+  const { playerVocalsUrl: pickedPlayerVocal, opponentVocalsUrl: pickedOpponentVocal } =
+    pickDistinctRandomizerVocals({
+      baseSongId: baseEntry.id,
+      baseInstUrl: baseAudio.instUrl,
+      playerPool: playerVocalPool,
+      opponentPool: opponentVocalPool,
+      fallbackPlayerUrl: baseAudio.playerVocalsUrl,
+      fallbackOpponentUrl: baseAudio.opponentVocalsUrl,
+      rng,
+    });
 
   const stageId = pickRandom(RANDOMIZER_STAGE_POOL, rng);
   const playerId = pickRandom(RANDOMIZER_PLAYER_POOL, rng);
@@ -620,12 +812,26 @@ export async function generateRandomizedMashup(seed = Date.now()): Promise<Rando
   const modchartPreset = pickRandom(RANDOMIZER_MODCHARTS, rng);
   const scrollSpeed = Number((1.6 + rng() * 1.15).toFixed(2));
 
-  // Pick 2..5 random mechanics from pool
+  // Pick 2..5 random note mechanics + 2..4 random stage/engine mechanics (including Spooky flash!)
   const shuffledMechs = [...RANDOMIZER_MECHANIC_POOL].sort(() => rng() - 0.5);
   const mechCount = 2 + Math.floor(rng() * 4);
   const enabledMechanics = shuffledMechs.slice(0, mechCount);
-  const enableDodgeEvents = rng() < 0.65;
-  const enableCupPew = rng() < 0.45;
+
+  const shuffledStageMechs = [...RANDOMIZER_STAGE_MECHANIC_POOL].sort(() => rng() - 0.5);
+  const stageMechs = shuffledStageMechs.slice(0, 2 + Math.floor(rng() * 3));
+  if (!stageMechs.includes('spooky_flash') && rng() < 0.6) stageMechs.push('spooky_flash');
+
+  const enableDodgeEvents = stageMechs.includes('bone_dodge') || rng() < 0.65;
+  const enableCupPew = stageMechs.includes('cup_attacks') || rng() < 0.45;
+
+  // Turn backgrounds, characters, and notes into ANY sprite from across the engine!
+  const randomBgSpriteUrl = rng() < 0.8 ? pickRandom(RANDOMIZER_SPRITE_POOL, rng).url : undefined;
+  const randomNoteSpriteUrl = rng() < 0.72 ? pickRandom(RANDOMIZER_SPRITE_POOL, rng).url : undefined;
+  const randomCharSprites = {
+    bf: rng() < 0.5 ? pickRandom(RANDOMIZER_SPRITE_POOL, rng).url : undefined,
+    dad: rng() < 0.55 ? pickRandom(RANDOMIZER_SPRITE_POOL, rng).url : undefined,
+    gf: rng() < 0.45 ? pickRandom(RANDOMIZER_SPRITE_POOL, rng).url : undefined,
+  };
 
   const chart = spliceRandomChartData({
     baseChart,
@@ -641,17 +847,24 @@ export async function generateRandomizedMashup(seed = Date.now()): Promise<Rando
     scrollSpeed,
     modchartPreset,
     enabledMechanics,
+    stageMechanics: stageMechs,
     enableDodgeEvents,
     enableCupPew,
+    randomBgSpriteUrl,
+    randomNoteSpriteUrl,
+    randomCharSprites,
     rng,
   });
 
-  const activeMechanics = [
-    ...enabledMechanics,
-    ...(enableDodgeEvents ? ['bone_dodge'] : []),
-    ...(enableCupPew ? ['cup_attacks'] : []),
-    ...(modchartPreset !== 'none' ? [`mod:${modchartPreset}`] : []),
-  ];
+  const activeMechanics = Array.from(
+    new Set([
+      ...enabledMechanics,
+      ...stageMechs,
+      ...(enableDodgeEvents ? ['bone_dodge'] : []),
+      ...(enableCupPew ? ['cup_attacks'] : []),
+      ...(modchartPreset !== 'none' ? [`mod:${modchartPreset}`] : []),
+    ])
+  );
 
   const oppMeta = resolveRandomizerOpponentMeta(opponentId);
   const catalogEntry: SongCatalogEntry = {

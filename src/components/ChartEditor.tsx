@@ -751,9 +751,9 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
 
       {/* Pro Parameters & Key-Count / Quant / Note-Type Bar */}
       <div className="flex flex-wrap items-center gap-2.5 px-3 py-2 md:px-6 bg-[#130f20] border-b border-white/10 text-xs">
-        {/* Leather Multi-Key Switcher */}
+        {/* Leather Multi-Key Switcher (1K - 20K) */}
         <div className="flex items-center gap-1 bg-[#1b162d] p-1 rounded-lg">
-          {([4, 6, 7, 9] as KeyCount[]).map((kc) => (
+          {([4, 6, 7, 9, 12, 16, 20] as KeyCount[]).map((kc) => (
             <button
               key={kc}
               type="button"
@@ -765,6 +765,18 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
               {kc}K
             </button>
           ))}
+          <input
+            type="number"
+            min={1}
+            max={20}
+            aria-label="Custom Key Count"
+            value={keyCount}
+            onChange={(e) => {
+              const v = Math.max(1, Math.min(20, Math.round(Number(e.target.value) || 4)));
+              handleKeyCountChange(v);
+            }}
+            className="w-11 ml-0.5 rounded bg-[#0e0b16] border border-white/15 px-1 py-0.5 font-mono-num text-center text-white"
+          />
         </div>
 
         {/* Denpa / Moon4K Quantization Snap */}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getKeyLaneSpecs, mapStripXToLane } from '../engine/inputUtils';
+import { getKeyLaneSpecs, mapStripXToLane, MAX_KEY_COUNT } from '../engine/inputUtils';
 import type {
   KeybindPreset,
   KeyCount,
@@ -96,7 +96,7 @@ export function GameViewport({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const padStripRef = useRef<HTMLDivElement | null>(null);
   const activePointersRef = useRef<Map<number, number>>(new Map());
-  const [pressedLanes, setPressedLanes] = useState<boolean[]>(() => new Array(9).fill(false));
+  const [pressedLanes, setPressedLanes] = useState<boolean[]>(() => new Array(MAX_KEY_COUNT).fill(false));
   const [isAutoTouchEnv, setIsAutoTouchEnv] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -128,7 +128,7 @@ export function GameViewport({
   const laneSpecs = useMemo(() => getKeyLaneSpecs(keyCount, keybindPreset), [keyCount, keybindPreset]);
 
   const syncPressedLanes = () => {
-    const next = new Array(9).fill(false);
+    const next = new Array(MAX_KEY_COUNT).fill(false);
     for (const lane of activePointersRef.current.values()) {
       if (lane >= 0 && lane < keyCount) next[lane] = true;
     }
@@ -209,7 +209,7 @@ export function GameViewport({
               <span className="truncate max-w-[140px] sm:max-w-none">{songName}</span>
               <span aria-hidden="true">·</span>
               <span className="capitalize text-[#31b0d1]">{difficulty}</span>
-              {keyCount > 4 && (
+              {keyCount !== 4 && (
                 <>
                   <span aria-hidden="true">·</span>
                   <span className="text-[#c24b99]">{keyCount}K</span>
@@ -384,18 +384,22 @@ export function GameViewport({
               onPointerMove={handleStripPointerMove}
               onPointerUp={handleStripPointerUp}
               onPointerCancel={handleStripPointerUp}
-              className="pointer-events-auto w-full max-w-xl grid gap-1.5 sm:gap-2 px-1 pb-1 touch-none select-none"
+              className={`pointer-events-auto w-full ${keyCount > 9 ? 'max-w-3xl gap-0.5' : 'max-w-xl gap-1.5 sm:gap-2'} grid px-1 pb-1 touch-none select-none`}
               style={{ gridTemplateColumns: `repeat(${keyCount}, minmax(0, 1fr))` }}
             >
               {laneSpecs.map((spec) => {
                 const isPressed = Boolean(pressedLanes[spec.laneIdx]);
+                const dense = keyCount > 9;
+                const ultraDense = keyCount > 14;
                 return (
                   <button
                     key={spec.laneIdx}
                     type="button"
                     data-testid={`touch-lane-${spec.laneIdx}`}
                     aria-label={`Hit Lane ${spec.laneIdx + 1} (${spec.label})`}
-                    className={`min-h-[64px] sm:min-h-[72px] rounded-xl border-2 flex flex-col items-center justify-center gap-0.5 transition-transform touch-none select-none cursor-pointer ${
+                    className={`${
+                      dense ? 'min-h-[52px] rounded-md border' : 'min-h-[64px] sm:min-h-[72px] rounded-xl border-2'
+                    } min-w-0 overflow-hidden flex flex-col items-center justify-center gap-0.5 transition-transform touch-none select-none cursor-pointer ${
                       isPressed ? 'scale-95' : 'scale-100'
                     }`}
                     style={{
@@ -403,12 +407,21 @@ export function GameViewport({
                       backgroundColor: isPressed ? `${spec.color}66` : '#161224cc',
                     }}
                   >
-                    <ArrowIcon
-                      dir={spec.direction}
-                      color={isPressed ? '#ffffff' : spec.color}
-                      diamond={spec.isCenterDiamond}
-                    />
-                    <span className="text-[10px] font-mono-num font-bold text-slate-300 leading-none">
+                    {!ultraDense && (
+                      <div className={dense ? 'scale-75 origin-center -my-1' : ''}>
+                        <ArrowIcon
+                          dir={spec.direction}
+                          color={isPressed ? '#ffffff' : spec.color}
+                          diamond={spec.isCenterDiamond}
+                        />
+                      </div>
+                    )}
+                    <span
+                      className={`${
+                        dense ? 'text-[8px]' : 'text-[10px]'
+                      } font-mono-num font-bold text-slate-300 leading-none truncate max-w-full`}
+                      style={ultraDense ? { color: isPressed ? '#ffffff' : spec.color } : undefined}
+                    >
                       {spec.keyHint}
                     </span>
                   </button>
@@ -433,12 +446,13 @@ export function GameViewport({
         >
           {laneSpecs.map((spec) => {
             const isPressed = Boolean(pressedLanes[spec.laneIdx]);
+            const dense = keyCount > 9;
             return (
               <div
                 key={spec.laneIdx}
                 data-testid={`ff-lane-${spec.laneIdx}`}
                 aria-label={`Funky Friday Lane ${spec.laneIdx + 1} (${spec.label})`}
-                className="relative h-full border-r last:border-r-0 border-white/10 flex flex-col justify-end items-center pb-3 transition-colors"
+                className="relative h-full min-w-0 border-r last:border-r-0 border-white/10 flex flex-col justify-end items-center pb-3 transition-colors"
                 style={{
                   background: isPressed
                     ? `linear-gradient(to top, ${spec.color}66, ${spec.color}18 65%, transparent)`
@@ -446,7 +460,9 @@ export function GameViewport({
                 }}
               >
                 <div
-                  className={`w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border-2 flex flex-col items-center justify-center gap-0.5 transition-transform ${
+                  className={`${
+                    dense ? 'w-full max-w-[34px] h-10 rounded-lg border' : 'w-12 h-12 sm:w-14 sm:h-14 rounded-2xl border-2'
+                  } flex flex-col items-center justify-center gap-0.5 transition-transform overflow-hidden ${
                     isPressed ? 'scale-95' : 'scale-100'
                   }`}
                   style={{
@@ -454,12 +470,16 @@ export function GameViewport({
                     backgroundColor: isPressed ? `${spec.color}99` : '#110d1ccc',
                   }}
                 >
-                  <ArrowIcon
-                    dir={spec.direction}
-                    color={isPressed ? '#ffffff' : spec.color}
-                    diamond={spec.isCenterDiamond}
-                  />
-                  <span className="text-[9px] font-mono-num font-bold text-slate-200 leading-none">
+                  {keyCount <= 14 && (
+                    <div className={dense ? 'scale-75 -my-1' : ''}>
+                      <ArrowIcon
+                        dir={spec.direction}
+                        color={isPressed ? '#ffffff' : spec.color}
+                        diamond={spec.isCenterDiamond}
+                      />
+                    </div>
+                  )}
+                  <span className={`${dense ? 'text-[8px]' : 'text-[9px]'} font-mono-num font-bold text-slate-200 leading-none`}>
                     {spec.keyHint}
                   </span>
                 </div>

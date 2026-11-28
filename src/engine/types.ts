@@ -6,7 +6,7 @@ export type JudgementRating = 'sick' | 'good' | 'bad' | 'shit' | 'miss';
 
 export type NoteDirection = 0 | 1 | 2 | 3; // 0: Left, 1: Down, 2: Up, 3: Right
 
-export type KeyCount = 4 | 6 | 7 | 9;
+export type KeyCount = number;
 
 export type TouchControlsMode = 'auto' | 'always' | 'off';
 
@@ -83,6 +83,10 @@ export interface ParsedChart {
   notes: ChartNote[];
   events: ChartEvent[];
   durationMs: number;
+  randomMechanics?: string[];
+  randomBgSpriteUrl?: string;
+  randomNoteSpriteUrl?: string;
+  randomCharSprites?: { bf?: string; dad?: string; gf?: string };
 }
 
 export interface GithubModSource {

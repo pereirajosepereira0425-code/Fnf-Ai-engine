@@ -514,12 +514,12 @@ export const SONGS_CATALOG: SongCatalogEntry[] = [
     bundled: false,
   },
 
-  // Babs Sneed (Local Bundled Psych Mod)
+  // Babs Seed (Local Bundled Psych Mod)
   {
     id: 'babs-sneed',
-    name: 'Babs Sneed',
+    name: 'Babs Seed',
     weekId: 'mod-babs',
-    weekName: 'Mod · Babs Sneed',
+    weekName: 'Mod · Babs Seed',
     category: 'mod',
     bpm: 160,
     artist: 'Community',

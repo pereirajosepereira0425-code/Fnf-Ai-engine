@@ -1,3 +1,4 @@
+import { clampKeyCount, MAX_KEY_COUNT, MIN_KEY_COUNT } from '../engine/inputUtils';
 import type {
   EngineSettings,
   KeybindPreset,
@@ -6,7 +7,7 @@ import type {
   TouchControlsMode,
   TouchLayoutMode,
 } from '../engine/types';
-import { X } from 'lucide-react';
+import { Minus, Plus, X } from 'lucide-react';
 
 interface SettingsModalProps {
   settings: EngineSettings;
@@ -21,7 +22,7 @@ const KEYBIND_OPTIONS: Array<{ id: KeybindPreset; label: string }> = [
   { id: 'zxcv', label: 'Z X C V (+ Arrows)' },
 ];
 
-const KEY_COUNT_OPTIONS: KeyCount[] = [4, 6, 7, 9];
+const KEY_COUNT_OPTIONS: KeyCount[] = [1, 2, 3, 4, 6, 7, 9, 12, 16, 20];
 const TOUCH_OPTIONS: Array<{ id: TouchControlsMode; label: string }> = [
   { id: 'auto', label: 'Auto (Mobile)' },
   { id: 'always', label: 'Always On' },
@@ -60,18 +61,24 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
         </div>
 
         <div className="p-4 sm:p-6 space-y-5 max-h-[75vh] overflow-y-auto">
-          {/* Leather Multi-Key Mode */}
-          <div>
-            <label className="block text-xs font-semibold text-slate-300 mb-2">
-              🎹 Multi-Key Mode (Leather / Shaggy Style)
-            </label>
-            <div className="grid grid-cols-4 gap-2">
+          {/* Leather / Shaggy Multi-Key Mode (1K - 20K) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between text-xs">
+              <label htmlFor="settings-keycount-range" className="font-semibold text-slate-300">
+                🎹 Multi-Key Mode (1K – 20K)
+              </label>
+              <span data-testid="settings-keycount-value" className="font-mono-num font-extrabold text-[#ff2a6d]">
+                {settings.keyCount}K
+              </span>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
               {KEY_COUNT_OPTIONS.map((kc) => (
                 <button
                   key={kc}
                   type="button"
+                  data-testid={`settings-key-${kc}`}
                   onClick={() => onChange({ ...settings, keyCount: kc })}
-                  className={`min-h-[44px] py-2 px-3 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                  className={`min-h-[38px] py-1.5 px-2 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
                     settings.keyCount === kc
                       ? 'bg-[#ff2a6d] text-white'
                       : 'bg-[#211b34] text-slate-300 hover:bg-[#2c2445]'
@@ -80,6 +87,40 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
                   {kc}K
                 </button>
               ))}
+            </div>
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                aria-label="Decrease Key Count"
+                onClick={() =>
+                  onChange({ ...settings, keyCount: clampKeyCount(settings.keyCount - 1) })
+                }
+                disabled={settings.keyCount <= MIN_KEY_COUNT}
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg bg-[#211b34] text-white hover:bg-[#2c2445] disabled:opacity-40 cursor-pointer"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <input
+                id="settings-keycount-range"
+                type="range"
+                min={MIN_KEY_COUNT}
+                max={MAX_KEY_COUNT}
+                step={1}
+                value={settings.keyCount}
+                onChange={(e) => onChange({ ...settings, keyCount: clampKeyCount(e.target.value) })}
+                className="w-full accent-[#ff2a6d]"
+              />
+              <button
+                type="button"
+                aria-label="Increase Key Count"
+                onClick={() =>
+                  onChange({ ...settings, keyCount: clampKeyCount(settings.keyCount + 1) })
+                }
+                disabled={settings.keyCount >= MAX_KEY_COUNT}
+                className="min-w-[36px] min-h-[36px] inline-flex items-center justify-center rounded-lg bg-[#211b34] text-white hover:bg-[#2c2445] disabled:opacity-40 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
             </div>
           </div>
 

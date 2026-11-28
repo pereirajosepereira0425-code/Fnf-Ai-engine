@@ -1,14 +1,17 @@
 import { drawAnimateAtlasFrame, type AnimateAtlasAsset } from './animateAtlas';
 import {
   loadCharacter,
+  loadExtraKeysNotesAtlas,
   loadGameplayIcon,
   loadImage,
+  loadRandomSpriteResource,
   loadSparrowAtlas,
   loadStage,
   resolveFnfUrl,
   resolveGithubModUrl,
   type LoadedCharacter,
   type LoadedStage,
+  type RandomSpriteResource,
   type SparrowAtlasAsset,
 } from './assetLoader';
 import { RhythmAudioEngine } from './audioEngine';
@@ -23,6 +26,8 @@ import {
 } from './conductor';
 import {
   buildKeyCodeMap,
+  buildMultiKeyDirections,
+  canTriggerCupAttack,
   computeCameraFocusTarget,
   computeParallaxScreenCoord,
   computeSeamlessHallwayScroll,
@@ -128,7 +133,7 @@ const MISS_ANIMS: Record<NoteDirection, string> = {
   3: 'singRIGHTmiss',
 };
 
-const MAX_KEYS = 9;
+const MAX_KEYS = 20;
 
 interface CharacterRuntime {
   loaded: LoadedCharacter | null;
@@ -180,6 +185,7 @@ interface FlyingSpraycan {
 
 interface SharedGameplayAssets {
   notesAtlas: SparrowAtlasAsset | null;
+  ekNotesAtlas: SparrowAtlasAsset | null;
   splashesAtlas: SparrowAtlasAsset | null;
   holdCovers: Record<NoteDirection, SparrowAtlasAsset | null>;
   healthBarImg: HTMLImageElement | null;
@@ -269,16 +275,28 @@ export class FnfGameLoop {
   private sansBlasters: Array<{ elapsedMs: number; y: number; side: number }> = [];
   private cupCardPct = 0;
   private cupPewActive = false;
+  private cupAttackCooldownMs = 0;
+  private cupCardAnim: 'normal' | 'filled' | 'used' | 'parry' = 'normal';
+  private cupCardAnimMs = 0;
   private cupProjectiles: Array<{
-    type: 'pew' | 'hadoken' | 'roundabout' | 'laser';
+    type: 'pew' | 'hadoken' | 'roundabout' | 'laser' | 'greenShot';
     elapsedMs: number;
     x: number;
     y: number;
     returned: boolean;
   }> = [];
 
+  private randomBgSprite: RandomSpriteResource | null = null;
+  private randomNoteSprite: RandomSpriteResource | null = null;
+  private randomCharSprites: {
+    bf?: RandomSpriteResource | null;
+    dad?: RandomSpriteResource | null;
+    gf?: RandomSpriteResource | null;
+  } = {};
+
   private assets: SharedGameplayAssets = {
     notesAtlas: null,
+    ekNotesAtlas: null,
     splashesAtlas: null,
     holdCovers: { 0: null, 1: null, 2: null, 3: null },
     healthBarImg: null,
@@ -444,6 +462,7 @@ export class FnfGameLoop {
   async preloadSharedAssets(): Promise<void> {
     const [
       notesAtlas,
+      ekNotesAtlas,
       splashesAtlas,
       hcPurple,
       hcBlue,
@@ -463,6 +482,7 @@ export class FnfGameLoop {
       ...numImgs
     ] = await Promise.all([
       loadSparrowAtlas('preload/images/NOTE_assets'),
+      loadExtraKeysNotesAtlas(),
       loadSparrowAtlas('shared/images/noteSplashes'),
       loadSparrowAtlas('shared/images/holdCoverPurple'),
       loadSparrowAtlas('shared/images/holdCoverBlue'),
@@ -483,6 +503,7 @@ export class FnfGameLoop {
     ]);
 
     this.assets.notesAtlas = notesAtlas;
+    this.assets.ekNotesAtlas = ekNotesAtlas;
     this.assets.splashesAtlas = splashesAtlas;
     this.assets.holdCovers = { 0: hcPurple, 1: hcBlue, 2: hcGreen, 3: hcRed };
     this.assets.healthBarImg = healthBarImg;
@@ -573,7 +594,13 @@ export class FnfGameLoop {
             ? []
             : this.buildVocalCandidates(chart.opponentVocalsId, suffix);
 
-    if (chart.stageId === 'sansHall' || chart.songId === 'randomizer-mix') {
+    const mechs = chart.randomMechanics || [];
+    const wantSansSfx =
+      chart.stageId === 'sansHall' || mechs.includes('bone_dodge') || mechs.includes('ut_battle');
+    const wantCupSfx =
+      chart.stageId === 'cupField' || chart.stageId === 'devilHall' || mechs.includes('cup_attacks');
+
+    if (wantSansSfx) {
       Promise.all([
         this.audio.preloadSfx('sansNotice', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/notice.ogg')),
         this.audio.preloadSfx('sansAttack', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/sounds/sansattack.ogg')),
@@ -583,7 +610,7 @@ export class FnfGameLoop {
       ]).catch(() => {});
     }
 
-    if (chart.stageId === 'cupField' || chart.stageId === 'devilHall' || chart.songId === 'randomizer-mix') {
+    if (wantCupSfx) {
       Promise.all([
         this.audio.preloadSfx('cupPew0', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/attacks/pea0.ogg')),
         this.audio.preloadSfx('cupPew1', resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/sounds/attacks/pea1.ogg')),
@@ -596,21 +623,49 @@ export class FnfGameLoop {
       ]).catch(() => {});
     }
 
-    const [_, stage, bfLoaded, oppLoaded, gfLoaded, playerIconImg, oppIconImg, instBuf, bfBuf, oppBuf] =
-      await Promise.all([
-        this.assets.notesAtlas ? Promise.resolve() : this.preloadSharedAssets(),
-        loadStage(chart.stageId),
-        loadCharacter(chart.playerId),
-        loadCharacter(chart.opponentId),
-        loadCharacter(chart.girlfriendId),
-        loadGameplayIcon(chart.playerId, undefined, 'bf'),
-        loadGameplayIcon(chart.opponentId, catalogEntry?.iconConfig, catalogEntry?.iconId),
-        this.audio.decodeFirstAvailableUrl(instUrls),
-        bfVocalUrls.length > 0 ? this.audio.decodeFirstAvailableUrl(bfVocalUrls) : Promise.resolve(null),
-        oppVocalUrls.length > 0 ? this.audio.decodeFirstAvailableUrl(oppVocalUrls) : Promise.resolve(null),
-      ]);
+    this.randomBgSprite = null;
+    this.randomNoteSprite = null;
+    this.randomCharSprites = {};
+
+    const [
+      _,
+      stage,
+      bfLoaded,
+      oppLoaded,
+      gfLoaded,
+      playerIconImg,
+      oppIconImg,
+      instBuf,
+      bfBuf,
+      oppBuf,
+      rBg,
+      rNote,
+      rCharBf,
+      rCharDad,
+      rCharGf,
+    ] = await Promise.all([
+      this.assets.notesAtlas ? Promise.resolve() : this.preloadSharedAssets(),
+      loadStage(chart.stageId),
+      loadCharacter(chart.playerId),
+      loadCharacter(chart.opponentId),
+      loadCharacter(chart.girlfriendId),
+      loadGameplayIcon(chart.playerId, undefined, 'bf'),
+      loadGameplayIcon(chart.opponentId, catalogEntry?.iconConfig, catalogEntry?.iconId),
+      this.audio.decodeFirstAvailableUrl(instUrls),
+      bfVocalUrls.length > 0 ? this.audio.decodeFirstAvailableUrl(bfVocalUrls) : Promise.resolve(null),
+      oppVocalUrls.length > 0 ? this.audio.decodeFirstAvailableUrl(oppVocalUrls) : Promise.resolve(null),
+      chart.randomBgSpriteUrl ? loadRandomSpriteResource(chart.randomBgSpriteUrl) : Promise.resolve(null),
+      chart.randomNoteSpriteUrl ? loadRandomSpriteResource(chart.randomNoteSpriteUrl) : Promise.resolve(null),
+      chart.randomCharSprites?.bf ? loadRandomSpriteResource(chart.randomCharSprites.bf) : Promise.resolve(null),
+      chart.randomCharSprites?.dad ? loadRandomSpriteResource(chart.randomCharSprites.dad) : Promise.resolve(null),
+      chart.randomCharSprites?.gf ? loadRandomSpriteResource(chart.randomCharSprites.gf) : Promise.resolve(null),
+    ]);
 
     if (this.disposed) return;
+
+    this.randomBgSprite = rBg;
+    this.randomNoteSprite = rNote;
+    this.randomCharSprites = { bf: rCharBf, dad: rCharDad, gf: rCharGf };
 
     // Downscale massive (>2048px) stage textures cleanly once for smooth software Canvas2D
     for (const [k, img] of stage.images.entries()) {
@@ -787,6 +842,9 @@ export class FnfGameLoop {
     this.sansBlasters = [];
     this.cupCardPct = 0;
     this.cupPewActive = false;
+    this.cupAttackCooldownMs = 0;
+    this.cupCardAnim = 'normal';
+    this.cupCardAnimMs = 0;
     this.cupProjectiles = [];
     this.visualHealth = 1.0;
     this.audio.setPlaybackRate(this.settings.playbackRate || 1);
@@ -1047,7 +1105,7 @@ export class FnfGameLoop {
             this.triggerCharacterAnim(actor, SING_ANIMS[note.direction], 440);
           }
 
-          if (this.cupPewActive && (this.stage?.id === 'cupField' || this.stage?.id === 'devilHall' || this.chart.songId === 'randomizer-mix')) {
+          if (this.cupPewActive && this.isCupheadEnabled()) {
             this.cupProjectiles.push({
               type: 'pew',
               elapsedMs: 0,
@@ -1203,11 +1261,20 @@ export class FnfGameLoop {
       this.utHeartY = Math.max(-75, Math.min(75, this.utHeartY));
     }
 
-    // Cuphead Pew Drain + Card Meter Auto-Attack (Botplay) & Projectile Update
-    if (this.cupPewActive) {
+    // Cuphead Pew Drain + Card Meter Anti-Spam Counter Attack (Botplay & Manual) & Projectile Update
+    if (this.cupAttackCooldownMs > 0) {
+      this.cupAttackCooldownMs = Math.max(0, this.cupAttackCooldownMs - dtMs);
+    }
+    this.cupCardAnimMs += dtMs;
+    const cupActive = this.isCupheadEnabled();
+    if (cupActive && this.cupPewActive) {
       this.stats.health = clampHealth(this.stats.health - dt * 0.045);
     }
-    if (this.settings.botplay && shouldBotplayTriggerCupAttack(this.cupPewActive, this.cupCardPct)) {
+    if (
+      cupActive &&
+      this.settings.botplay &&
+      shouldBotplayTriggerCupAttack(this.cupPewActive, this.cupCardPct, this.cupAttackCooldownMs)
+    ) {
       this.triggerCupAttack();
     }
     for (let i = this.cupProjectiles.length - 1; i >= 0; i--) {
@@ -1216,6 +1283,9 @@ export class FnfGameLoop {
       if (pr.type === 'pew') {
         pr.x += dt * 1500;
         if (pr.x > 1350 || pr.elapsedMs > 900) this.cupProjectiles.splice(i, 1);
+      } else if (pr.type === 'greenShot') {
+        pr.x -= dt * 1550;
+        if (pr.x < 160 || pr.elapsedMs > 800) this.cupProjectiles.splice(i, 1);
       } else if (pr.type === 'hadoken') {
         pr.x += dt * 1200;
         if (pr.x > 1400 || pr.elapsedMs > 1100) this.cupProjectiles.splice(i, 1);
@@ -1246,8 +1316,8 @@ export class FnfGameLoop {
       }
     }
 
-    this.stats.cupCardPct = Math.min(100, Math.round(this.cupCardPct));
-    this.stats.cupAttackActive = this.cupCardPct >= 100;
+    this.stats.cupCardPct = cupActive ? Math.min(100, Math.round(this.cupCardPct)) : 0;
+    this.stats.cupAttackActive = cupActive && canTriggerCupAttack(this.cupCardPct, this.cupAttackCooldownMs);
     this.stats.utModeActive = this.utModeActive;
 
     const camLerp = 1 - Math.exp(-dt * 4.5);
@@ -1431,7 +1501,20 @@ export class FnfGameLoop {
       this.phillyLightAlpha = 1.0;
     }
 
-    if (this.stage?.id === 'phillyTrain' && beat > 0 && beat % 8 === 0 && !this.trainMoving) {
+    const randMechs = this.chart?.randomMechanics || [];
+    const hasSpookyFlash =
+      this.stage?.id === 'spookyMansion' ||
+      this.stage?.id === 'spookyMansionErect' ||
+      randMechs.includes('spooky_flash');
+    const hasPhillyTrain = this.stage?.id === 'phillyTrain' || randMechs.includes('philly_train');
+    const hasLimoCar =
+      this.stage?.id === 'limoRide' || this.stage?.id === 'limoRideErect' || randMechs.includes('limo_car');
+    const hasStressTankmen =
+      ((this.stage?.id === 'tankmanBattlefield' || this.stage?.id === 'tankmanBattlefieldErect') &&
+        this.chart?.songId === 'stress') ||
+      randMechs.includes('stress_tankmen');
+
+    if (hasPhillyTrain && beat > 0 && beat % 8 === 0 && !this.trainMoving) {
       this.trainCooldownBeats++;
       if (this.trainCooldownBeats >= 1) {
         this.trainCooldownBeats = 0;
@@ -1441,36 +1524,35 @@ export class FnfGameLoop {
       }
     }
 
-    if (
-      (this.stage?.id === 'limoRide' || this.stage?.id === 'limoRideErect') &&
-      beat > 4 &&
-      beat % 14 === 0 &&
-      !this.fastCarActive
-    ) {
+    if (hasLimoCar && beat > 4 && beat % 14 === 0 && !this.fastCarActive) {
       this.fastCarActive = true;
       this.fastCarX = -1200;
       this.screenShakeTrauma = 0.22;
     }
 
-    if (
-      (this.stage?.id === 'spookyMansion' || this.stage?.id === 'spookyMansionErect') &&
-      beat > 2 &&
-      beat % 12 === 0
-    ) {
+    if (hasSpookyFlash && beat > 2 && beat % 10 === 0) {
       this.lightningFlashAlpha = 0.72;
       this.lightningAnimRemainingMs = 680;
-      this.screenShakeTrauma = 0.34;
-      this.audio.playSfx(beat % 24 === 0 ? 'thunder2' : 'thunder1', 0.65);
+      this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.34);
+      this.audio.playSfx(beat % 20 === 0 ? 'thunder2' : 'thunder1', 0.65);
       this.triggerCharacterAnim(this.bfChar, 'scared', 650);
       this.triggerCharacterAnim(this.gfChar, 'scared', 650);
     }
 
-    // Week 7 Stress: GF speaker shooter & running tankman soldiers!
-    if (
-      (this.stage?.id === 'tankmanBattlefield' || this.stage?.id === 'tankmanBattlefieldErect') &&
-      this.chart?.songId === 'stress' &&
-      beat >= 4
-    ) {
+    if (randMechs.includes('sserafim_fx') && beat > 0 && beat % 8 === 0) {
+      this.sserafimFlashAlpha = Math.max(this.sserafimFlashAlpha, 0.45);
+      this.sserafimLightsAlpha = 0.7;
+    }
+
+    if (randMechs.includes('weekend_spraycan') && beat > 4 && beat % 16 === 0 && !this.spraycan.active) {
+      this.launchSpraycan();
+      if (this.settings.botplay) {
+        this.triggerCharacterAnim(this.bfChar, 'shoot', 460);
+      }
+    }
+
+    // Week 7 Stress / Randomizer tankmen: GF speaker shooter & running tankman soldiers!
+    if (hasStressTankmen && beat >= 4) {
       if (beat % 2 === 0 && this.runningTankmen.length < 4) {
         const fromRight = beat % 4 === 0;
         this.runningTankmen.push({
@@ -1486,7 +1568,6 @@ export class FnfGameLoop {
           this.triggerCharacterAnim(this.gfChar, shootAnim, 380);
         }
       }
-      // Stress GF demon moment near climax
       if (beat >= 96 && beat <= 104) {
         this.gfDemonFlashMs = 380;
       }
@@ -1724,12 +1805,33 @@ export class FnfGameLoop {
     }
   }
 
+  private isCupheadEnabled(): boolean {
+    return (
+      this.stage?.id === 'cupField' ||
+      this.stage?.id === 'devilHall' ||
+      Boolean(this.chart?.randomMechanics?.includes('cup_attacks'))
+    );
+  }
+
   public triggerCupAttack(): void {
     if (this.gameState !== 'playing') return;
-    if (this.cupCardPct < 100 && !(this.cupPewActive && this.cupCardPct >= 40)) return;
+    if (!this.isCupheadEnabled()) return;
+    if (!canTriggerCupAttack(this.cupCardPct, this.cupAttackCooldownMs)) return;
+
     this.cupCardPct = 0;
+    this.cupAttackCooldownMs = 1500;
+    this.cupCardAnim = 'used';
+    this.cupCardAnimMs = 0;
     this.cupPewActive = false;
-    this.cupProjectiles = [];
+    this.cupProjectiles = [
+      {
+        type: 'greenShot',
+        elapsedMs: 0,
+        x: 960,
+        y: 635,
+        returned: false,
+      },
+    ];
     if (
       this.sansDodgeWindow?.active &&
       (this.sansDodgeWindow.kind === 'hadoken' || this.sansDodgeWindow.kind === 'roundabout')
@@ -1738,7 +1840,7 @@ export class FnfGameLoop {
       this.stats.sansDodgeActive = false;
       this.stats.sansDodgeKind = undefined;
     }
-    this.triggerCharacterAnim(this.bfChar, 'dodge', 480);
+    this.triggerCharacterAnim(this.bfChar, 'attack', 520);
     this.triggerCharacterAnim(this.oppChar, 'hit', 520);
     this.audio.playSfx('cupParry', 0.72);
     this.audio.playSfx('cupHurt', 0.78);
@@ -1830,22 +1932,27 @@ export class FnfGameLoop {
       this.sserafimLightsAlpha = this.sserafimPulseActive ? 0.85 : 0;
     } else if (name === 'sserafimKick' && value && typeof value === 'object') {
       const isFinal = Boolean((value as { final?: boolean }).final);
+      const animName = isFinal ? 'kick2' : 'kick1';
+      const clipDur = this.getCharacterClipDurationMs(this.yunjinChar, animName);
+      const holdDur = isFinal ? Math.max(2550, clipDur) : Math.max(460, clipDur);
       if (isFinal) {
         this.sserafimDoorVisible = true;
       }
-      this.yunjinChar.specialAnimUntilMs = 950;
-      this.triggerCharacterAnim(this.yunjinChar, isFinal ? 'kick2' : 'kick1', 900);
+      this.yunjinChar.specialAnimUntilMs = holdDur;
+      this.triggerCharacterAnim(this.yunjinChar, animName, holdDur);
     } else if (name === 'TriggerRandomDodge' && value && typeof value === 'object') {
       const kind = ((value as { kind?: string }).kind || 'sans') as 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout';
       if (!this.sansDodgeWindow?.active) {
         this.openDodgeWindow(0, kind, 720);
       }
     } else if (name === 'TriggerRandomCupShot' && value && typeof value === 'object') {
-      const type = ((value as { type?: string }).type || 'pew') as 'pew' | 'hadoken' | 'roundabout';
-      this.cupPewActive = true;
-      this.cupProjectiles.push({ type, elapsedMs: 0, x: 380, y: 635, returned: false });
-      if (type === 'hadoken' || type === 'roundabout') {
-        this.openDodgeWindow(0, type, 720);
+      if (this.isCupheadEnabled()) {
+        const type = ((value as { type?: string }).type || 'pew') as 'pew' | 'hadoken' | 'roundabout';
+        this.cupPewActive = true;
+        this.cupProjectiles.push({ type, elapsedMs: 0, x: 380, y: 635, returned: false });
+        if (type === 'hadoken' || type === 'roundabout') {
+          this.openDodgeWindow(0, type, 720);
+        }
       }
     } else if (name === 'PlayAnimation' && value && typeof value === 'object') {
       const v = value as { anim?: string; target?: string };
@@ -1924,7 +2031,7 @@ export class FnfGameLoop {
     this.heldDirs[laneIdx] = true;
 
     const effectiveTimeMs = this.songTimeMs - this.settings.audioOffsetMs;
-    const dirs = MULTI_KEY_DIRECTIONS[this.activeKeyCount];
+    const dirs = buildMultiKeyDirections(this.activeKeyCount);
     const dir = dirs[laneIdx] ?? ((laneIdx % 4) as NoteDirection);
 
     let bestNote: ChartNote | null = null;
@@ -1995,13 +2102,26 @@ export class FnfGameLoop {
     const isHeal = note.kind === 'heal' || note.kind === 'parry';
     this.stats.score += outcome.scoreDelta + (isHeal ? 175 : 0);
     this.stats.health = clampHealth(this.stats.health + outcome.healthDelta + (isHeal ? 0.18 : 0));
-    const cardGain = note.kind === 'parry' ? 25 : 6.5;
-    if (note.kind === 'parry') {
-      this.audio.playSfx('cupParry', 0.45);
+    if (this.isCupheadEnabled()) {
+      const prevPct = this.cupCardPct;
+      const cardGain = note.kind === 'parry' ? 28 : 7;
+      if (note.kind === 'parry') {
+        this.audio.playSfx('cupParry', 0.45);
+        this.cupCardAnim = 'parry';
+        this.cupCardAnimMs = 0;
+      }
+      this.cupCardPct = Math.min(100, this.cupCardPct + cardGain);
+      if (prevPct < 100 && this.cupCardPct >= 100 && note.kind !== 'parry') {
+        this.cupCardAnim = 'filled';
+        this.cupCardAnimMs = 0;
+      }
+      this.stats.cupCardPct = Math.round(this.cupCardPct);
+      this.stats.cupAttackActive = canTriggerCupAttack(this.cupCardPct, this.cupAttackCooldownMs);
+    } else {
+      this.cupCardPct = 0;
+      this.stats.cupCardPct = 0;
+      this.stats.cupAttackActive = false;
     }
-    this.cupCardPct = Math.min(100, this.cupCardPct + cardGain);
-    this.stats.cupCardPct = Math.round(this.cupCardPct);
-    this.stats.cupAttackActive = this.cupCardPct >= 100;
     this.stats.accuracy = computeAccuracy(this.stats);
     this.stats.rank = computeRank(this.stats.accuracy, this.stats.misses);
 
@@ -2553,20 +2673,56 @@ export class FnfGameLoop {
       }
     }
 
-    if ((this.stage.id === 'cupField' || this.stage.id === 'devilHall' || this.chart?.songId === 'randomizer-mix') && this.cupProjectiles.length > 0) {
+    // Randomizer Global Any-Sprite Background Replacement Layer
+    if (this.randomBgSprite && this.chart?.songId === 'randomizer-mix') {
+      const bgRes = this.randomBgSprite;
+      queue.push({
+        zIndex: 45,
+        draw: () => {
+          ctx.save();
+          ctx.globalAlpha = 0.88;
+          this.drawRandomSpriteCentered(ctx, bgRes, VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          ctx.restore();
+        },
+      });
+    }
+
+    if (this.isCupheadEnabled() && this.cupProjectiles.length > 0) {
+      const isNightmareCup = this.stage?.id === 'devilHall';
       queue.push({
         zIndex: 760,
         draw: () => {
           for (const pr of this.cupProjectiles) {
-            const atlasKey =
-              pr.type === 'hadoken' ? 'cupHadoken' : pr.type === 'roundabout' ? 'cupRoundabout' : 'cupPew';
-            const atlas = this.stage?.extraAtlases?.get(atlasKey);
-            const prefix =
-              pr.type === 'hadoken'
-                ? 'Hadolen instance 1'
-                : pr.type === 'roundabout'
-                  ? 'Roundabout instance 1'
-                  : 'BulletFX_H-Tween_02 instance 1';
+            if (pr.type === 'pew' && pr.elapsedMs < 140) {
+              const flashAtlas = this.stage?.extraAtlases?.get('cupPew');
+              if (flashAtlas) {
+                const flFrames = getFramesByPrefix(flashAtlas.frames, 'BulletFlashFX instance 1');
+                if (flFrames.length > 0) {
+                  const fi = Math.min(flFrames.length - 1, Math.floor((pr.elapsedMs / 140) * flFrames.length));
+                  drawSparrowFrame(ctx, flashAtlas.image, flFrames[fi], 345, 650, 0.72, 0.72, 'center', flashAtlas.sheetScale);
+                }
+              }
+            }
+
+            let atlasKey: string;
+            let prefix: string;
+            if (pr.type === 'greenShot') {
+              atlasKey = 'cupGreen';
+              prefix = 'GreenShit01 instance ';
+            } else if (pr.type === 'hadoken') {
+              atlasKey = isNightmareCup ? 'nmCupAttacks' : 'cupHadoken';
+              prefix = isNightmareCup ? 'DeathBlast instance ' : 'Hadolen instance ';
+            } else if (pr.type === 'roundabout') {
+              atlasKey = isNightmareCup ? 'nmCupAttacks' : 'cupRoundabout';
+              prefix = isNightmareCup ? 'DeathRoundabout instance ' : 'Roundabout instance ';
+            } else {
+              atlasKey = isNightmareCup ? 'nmCupBull' : 'cupPew';
+              prefix = isNightmareCup ? 'Shot01 instance ' : 'BulletFX_H-Tween_02 instance ';
+            }
+
+            const atlas =
+              this.stage?.extraAtlases?.get(atlasKey) ||
+              (pr.type === 'greenShot' ? this.stage?.extraAtlases?.get('cupHadoken') : undefined);
             const frames = atlas ? getFramesByPrefix(atlas.frames, prefix) : [];
             if (atlas && frames.length > 0) {
               const fIdx = Math.floor((pr.elapsedMs / 42) % frames.length);
@@ -2576,14 +2732,15 @@ export class FnfGameLoop {
                 frames[fIdx],
                 pr.x,
                 pr.y,
-                0.75,
-                0.75,
+                pr.type === 'greenShot' ? -0.78 : 0.78,
+                0.78,
                 'center',
                 atlas.sheetScale
               );
             } else {
               ctx.save();
-              ctx.fillStyle = pr.type === 'roundabout' ? '#38bdf8' : '#f43f5e';
+              ctx.fillStyle =
+                pr.type === 'greenShot' ? '#22c55e' : pr.type === 'roundabout' ? '#38bdf8' : '#f43f5e';
               ctx.beginPath();
               ctx.arc(pr.x, pr.y, pr.type === 'pew' ? 10 : 24, 0, Math.PI * 2);
               ctx.fill();
@@ -2755,13 +2912,30 @@ export class FnfGameLoop {
       });
     }
 
+    const lipsyncMain = this.stage.extraAnimateProps?.get('lipsync') || null;
+    const lipsyncYunjin = this.stage.extraAnimateProps?.get('lipsyncYunjin') || lipsyncMain;
+    const lipsyncFrame = Math.floor((Math.max(0, this.songTimeMs) / 1000) * 24) % 4103;
+    const getSserafimMouth = (idx: number, rt: CharacterRuntime) => {
+      if (this.stage?.id !== 'sserafim') return null;
+      const singing = Boolean(this.sserafimSinging[idx]) || rt.holdTimerMs > 0;
+      if (!singing) return null;
+      const la = idx === 0 ? lipsyncYunjin : lipsyncMain;
+      return la ? { atlas: la, frameIdx: lipsyncFrame } : null;
+    };
+
     const isTutorialSameGf =
       Boolean(this.chart?.opponentId && this.chart.opponentId === this.chart.girlfriendId);
 
     if (!isTutorialSameGf && this.chart?.girlfriendId !== 'none' && (this.stage.id !== 'sserafim' || this.sserafimVisible[5])) {
       queue.push({
         zIndex: chars.gf.zIndex ?? 100,
-        draw: () =>
+        draw: () => {
+          if (this.randomCharSprites.gf && this.chart?.songId === 'randomizer-mix') {
+            const sx = computeParallaxScreenCoord(chars.gf.position[0], this.camX + shakeX, camZ, chars.gf.scroll?.[0] ?? 1, VIRTUAL_WIDTH);
+            const sy = computeParallaxScreenCoord(chars.gf.position[1], this.camY + shakeY, camZ, chars.gf.scroll?.[1] ?? 1, VIRTUAL_HEIGHT);
+            this.drawRandomSpriteCentered(ctx, this.randomCharSprites.gf, sx, sy - 160 * camZ, 260 * camZ, 320 * camZ);
+            return;
+          }
           this.drawWorldCharacter(
             ctx,
             this.gfChar,
@@ -2774,8 +2948,10 @@ export class FnfGameLoop {
             chars.gf.scroll,
             shakeX,
             shakeY,
-            chars.gf.angle
-          ),
+            chars.gf.angle,
+            getSserafimMouth(5, this.gfChar)
+          );
+        },
       });
     }
 
@@ -2783,7 +2959,7 @@ export class FnfGameLoop {
     if (this.stage.id === 'sserafim') {
       if (this.yunjinChar.loaded && this.sserafimVisible[0]) {
         queue.push({
-          zIndex: 195,
+          zIndex: 315,
           draw: () =>
             this.drawWorldCharacter(
               ctx,
@@ -2796,13 +2972,15 @@ export class FnfGameLoop {
               1,
               [0.97, 0.97],
               shakeX,
-              shakeY
+              shakeY,
+              undefined,
+              getSserafimMouth(0, this.yunjinChar)
             ),
         });
       }
       if (this.chaewonChar.loaded && this.sserafimVisible[2]) {
         queue.push({
-          zIndex: 295,
+          zIndex: 305,
           draw: () =>
             this.drawWorldCharacter(
               ctx,
@@ -2815,13 +2993,15 @@ export class FnfGameLoop {
               1,
               [0.95, 0.95],
               shakeX,
-              shakeY
+              shakeY,
+              undefined,
+              getSserafimMouth(2, this.chaewonChar)
             ),
         });
       }
       if (this.eunchaeChar.loaded && this.sserafimVisible[3]) {
         queue.push({
-          zIndex: 310,
+          zIndex: 320,
           draw: () =>
             this.drawWorldCharacter(
               ctx,
@@ -2834,7 +3014,9 @@ export class FnfGameLoop {
               1,
               [0.98, 0.98],
               shakeX,
-              shakeY
+              shakeY,
+              undefined,
+              getSserafimMouth(3, this.eunchaeChar)
             ),
         });
       }
@@ -2859,7 +3041,14 @@ export class FnfGameLoop {
             : oppRenderSlot.position;
       queue.push({
         zIndex: this.stage.id === 'sansHall' && this.sansBattleUI ? 220 : oppRenderSlot.zIndex ?? 200,
-        draw: () =>
+        draw: () => {
+          if (this.randomCharSprites.dad && this.chart?.songId === 'randomizer-mix') {
+            const sx = computeParallaxScreenCoord(chaseOppPos[0], this.camX + shakeX, camZ, oppRenderSlot.scroll?.[0] ?? 1, VIRTUAL_WIDTH);
+            const sy = computeParallaxScreenCoord(chaseOppPos[1], this.camY + shakeY, camZ, oppRenderSlot.scroll?.[1] ?? 1, VIRTUAL_HEIGHT);
+            const beatBob = Math.sin(this.songTimeMs * 0.012) * 10 * camZ;
+            this.drawRandomSpriteCentered(ctx, this.randomCharSprites.dad, sx, sy - 190 * camZ + beatBob, 310 * camZ, 380 * camZ);
+            return;
+          }
           this.drawWorldCharacter(
             ctx,
             oppRuntime,
@@ -2872,18 +3061,30 @@ export class FnfGameLoop {
             oppRenderSlot.scroll,
             shakeX,
             shakeY,
-            oppRenderSlot.angle
-          ),
+            oppRenderSlot.angle,
+            getSserafimMouth(1, this.oppChar)
+          );
+        },
       });
     }
 
     if (this.stage.id !== 'sserafim' || this.sserafimVisible[4]) {
+      const bfRainLoaded = this.stage.extraChars?.get('bfRain');
+      const useBfRain =
+        Boolean(bfRainLoaded) &&
+        this.stage.id === 'cupField' &&
+        ((this.chart?.songId || '').toLowerCase() === 'knockout' ||
+          this.bfChar.animName === 'attack' ||
+          this.bfChar.animName === 'dodge' ||
+          this.bfChar.animName === 'hit');
       const bfRuntime: CharacterRuntime =
         this.stage.id === 'bendyChase' && this.nmDarkMode && this.stage.extraChars?.get('bfDark')
           ? { ...this.bfChar, loaded: this.stage.extraChars.get('bfDark')! }
           : this.stage.id === 'sansHall' && this.sansBattleUI && this.stage.extraChars?.get('charabattle')
             ? { ...this.bfChar, loaded: this.stage.extraChars.get('charabattle')! }
-            : this.bfChar;
+            : useBfRain && bfRainLoaded
+              ? { ...this.bfChar, loaded: bfRainLoaded }
+              : this.bfChar;
       const chaseBfPos: [number, number] =
         this.stage.id === 'bendyChase'
           ? [
@@ -2895,7 +3096,14 @@ export class FnfGameLoop {
             : chars.bf.position;
       queue.push({
         zIndex: this.stage.id === 'sansHall' && this.sansBattleUI ? 310 : chars.bf.zIndex ?? 300,
-        draw: () =>
+        draw: () => {
+          if (this.randomCharSprites.bf && this.chart?.songId === 'randomizer-mix') {
+            const sx = computeParallaxScreenCoord(chaseBfPos[0], this.camX + shakeX, camZ, chars.bf.scroll?.[0] ?? 1, VIRTUAL_WIDTH);
+            const sy = computeParallaxScreenCoord(chaseBfPos[1], this.camY + shakeY, camZ, chars.bf.scroll?.[1] ?? 1, VIRTUAL_HEIGHT);
+            const beatBob = Math.cos(this.songTimeMs * 0.012) * 10 * camZ;
+            this.drawRandomSpriteCentered(ctx, this.randomCharSprites.bf, sx, sy - 175 * camZ + beatBob, 280 * camZ, 340 * camZ);
+            return;
+          }
           this.drawWorldCharacter(
             ctx,
             bfRuntime,
@@ -2908,8 +3116,10 @@ export class FnfGameLoop {
             chars.bf.scroll,
             shakeX,
             shakeY,
-            chars.bf.angle
-          ),
+            chars.bf.angle,
+            getSserafimMouth(4, this.bfChar)
+          );
+        },
       });
     }
 
@@ -3049,6 +3259,50 @@ export class FnfGameLoop {
     }
   }
 
+  private drawRandomSpriteCentered(
+    ctx: CanvasRenderingContext2D,
+    res: RandomSpriteResource,
+    cx: number,
+    cy: number,
+    maxW: number,
+    maxH: number
+  ): void {
+    if (res.kind === 'image' && res.image && res.image.width > 0) {
+      const sc = Math.min(maxW / res.image.width, maxH / res.image.height);
+      const dw = res.image.width * sc;
+      const dh = res.image.height * sc;
+      ctx.drawImage(res.image, cx - dw * 0.5, cy - dh * 0.5, dw, dh);
+      return;
+    }
+    if (res.kind === 'sparrow' && res.sparrow && res.sparrow.frames.length > 0) {
+      const frames = res.sparrow.frames;
+      const idx = Math.floor((Math.max(0, this.songTimeMs) / 48) % frames.length);
+      const fr = frames[idx];
+      const fw = Math.max(1, (fr.frameWidth || fr.width) * res.sparrow.sheetScale);
+      const fh = Math.max(1, (fr.frameHeight || fr.height) * res.sparrow.sheetScale);
+      const sc = Math.min(maxW / fw, maxH / fh);
+      drawSparrowFrame(ctx, res.sparrow.image, fr, cx, cy, sc, sc, 'center', res.sparrow.sheetScale);
+      return;
+    }
+    if (res.kind === 'animate' && res.animate) {
+      const clip = [...res.animate.clips.values()][0];
+      const fIdx = clip
+        ? clip.startFrame + (Math.floor(Math.max(0, this.songTimeMs) / 42) % Math.max(1, clip.duration))
+        : 0;
+      const bw = Math.max(1, res.animate.bounds.width);
+      const bh = Math.max(1, res.animate.bounds.height);
+      const sc = Math.min(maxW / bw, maxH / bh);
+      const ax = (res.animate.bounds.minX + res.animate.bounds.maxX) * 0.5;
+      const ay = (res.animate.bounds.minY + res.animate.bounds.maxY) * 0.5;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.scale(sc, sc);
+      ctx.translate(-ax, -ay);
+      drawAnimateAtlasFrame(ctx, res.animate, fIdx);
+      ctx.restore();
+    }
+  }
+
   private drawWorldCharacter(
     ctx: CanvasRenderingContext2D,
     runtime: CharacterRuntime,
@@ -3061,7 +3315,8 @@ export class FnfGameLoop {
     stageCharScroll?: [number, number],
     shakeX = 0,
     shakeY = 0,
-    angleDeg?: number
+    angleDeg?: number,
+    mouthOverlay?: { atlas: AnimateAtlasAsset; frameIdx: number } | null
   ): void {
     const loaded = runtime.loaded;
     if (!loaded) return;
@@ -3123,7 +3378,7 @@ export class FnfGameLoop {
         ctx.translate(-ox * flip, -oy);
         ctx.scale(flip * charScale, charScale);
         ctx.translate(-anchorX, -anchorY);
-        drawAnimateAtlasFrame(ctx, atlas, clip.startFrame + localIdx);
+        drawAnimateAtlasFrame(ctx, atlas, clip.startFrame + localIdx, mouthOverlay);
       }
     } else if (loaded.type === 'sparrow' && loaded.sparrowAtlas) {
       let slice = loaded.sparrowAtlas;
@@ -3253,23 +3508,60 @@ export class FnfGameLoop {
 
     const receptorY = this.getReceptorY();
     const notesAtlas = this.assets.notesAtlas;
+    const ekAtlas = this.assets.ekNotesAtlas;
     const effectiveTimeMs = this.songTimeMs - this.settings.audioOffsetMs;
     const metrics = getStrumlineMetrics(this.activeKeyCount, VIRTUAL_WIDTH, this.settings.middlescroll);
     const noteScale = metrics.noteScale;
-    const dirs = MULTI_KEY_DIRECTIONS[this.activeKeyCount];
+    const dirs = buildMultiKeyDirections(this.activeKeyCount);
     const laneSpecs = getKeyLaneSpecs(this.activeKeyCount, this.settings.keybindPreset);
     const diamondSize = 74 * noteScale;
+    const useEkSkin = this.activeKeyCount !== 4 && Boolean(ekAtlas);
 
-    // 1. Draw Receptors (Opponent + Player) for 4K / 6K / 7K / 9K
+    const resolveEkHeadFrames = (colorName: string) => {
+      if (!ekAtlas) return [];
+      let f = getFramesByPrefix(ekAtlas.frames, `${colorName}0`);
+      if (f.length === 0 && colorName === 'purple') f = getFramesByPrefix(ekAtlas.frames, 'pruiple0');
+      if (f.length === 0 && colorName === 'blue') f = getFramesByPrefix(ekAtlas.frames, 'blueee0');
+      if (f.length === 0 && colorName === 'green') f = getFramesByPrefix(ekAtlas.frames, 'greennn0');
+      if (f.length === 0 && colorName === 'red') f = getFramesByPrefix(ekAtlas.frames, 'reddd0');
+      return f;
+    };
+
+    const resolveEkStaticPrefix = (dir: NoteDirection, isCenter: boolean) => {
+      if (isCenter) return 'arrowSPACE';
+      if (dir === 0) return 'arrowLEFT';
+      if (dir === 1) return 'arrowDOWN';
+      if (dir === 2) return 'arrowUP';
+      return 'arrowRIGHT';
+    };
+
+    // 1. Draw Receptors (Opponent + Player) for 1K .. 20K
     if (notesAtlas) {
       if (!this.settings.middlescroll) {
         for (let laneIdx = 0; laneIdx < this.activeKeyCount; laneIdx++) {
-          const dir = dirs[laneIdx];
-          const isDiamond = Boolean(laneSpecs[laneIdx]?.isCenterDiamond);
+          const dir = dirs[laneIdx] ?? ((laneIdx % 4) as NoteDirection);
+          const spec = laneSpecs[laneIdx];
+          const isDiamond = Boolean(spec?.isCenterDiamond);
+          const ekColor = spec?.ekColorName || 'purple';
+          const hue = spec?.hueRotateDeg || 0;
           const mod = this.getModchartOffset(laneIdx, false, effectiveTimeMs);
           const x = this.getOpponentLaneCenterX(laneIdx) + mod.dx;
           const y = receptorY + mod.dy;
           const timer = this.oppConfirmTimers[laneIdx];
+
+          if (useEkSkin && ekAtlas) {
+            const prefix = timer > 0 ? `${ekColor} confirm` : resolveEkStaticPrefix(dir, isDiamond);
+            const frames = getFramesByPrefix(ekAtlas.frames, prefix);
+            const frame = frames[Math.min(frames.length - 1, Math.floor((160 - timer) / 35))] || frames[0];
+            if (frame) {
+              ctx.save();
+              ctx.globalAlpha = 0.85;
+              if (hue && timer > 0) ctx.filter = `hue-rotate(${hue}deg)`;
+              drawSparrowFrame(ctx, ekAtlas.image, frame, x, y, noteScale, noteScale, 'center', ekAtlas.sheetScale);
+              ctx.restore();
+              continue;
+            }
+          }
 
           if (isDiamond) {
             ctx.save();
@@ -3285,6 +3577,7 @@ export class FnfGameLoop {
           if (frame) {
             ctx.save();
             ctx.globalAlpha = 0.85;
+            if (hue && timer > 0) ctx.filter = `hue-rotate(${hue}deg)`;
             drawSparrowFrame(ctx, notesAtlas.image, frame, x, y, noteScale, noteScale, 'center');
             ctx.restore();
           }
@@ -3292,13 +3585,34 @@ export class FnfGameLoop {
       }
 
       for (let laneIdx = 0; laneIdx < this.activeKeyCount; laneIdx++) {
-        const dir = dirs[laneIdx];
-        const isDiamond = Boolean(laneSpecs[laneIdx]?.isCenterDiamond);
+        const dir = dirs[laneIdx] ?? ((laneIdx % 4) as NoteDirection);
+        const spec = laneSpecs[laneIdx];
+        const isDiamond = Boolean(spec?.isCenterDiamond);
+        const ekColor = spec?.ekColorName || 'purple';
+        const hue = spec?.hueRotateDeg || 0;
         const mod = this.getModchartOffset(laneIdx, true, effectiveTimeMs);
         const x = this.getPlayerLaneCenterX(laneIdx) + mod.dx;
         const y = receptorY + mod.dy;
         const confirmTimer = this.playerConfirmTimers[laneIdx];
         const held = Boolean(this.heldDirs[laneIdx]);
+
+        if (useEkSkin && ekAtlas) {
+          const prefix =
+            confirmTimer > 0
+              ? `${ekColor} confirm`
+              : held
+                ? `${ekColor} press`
+                : resolveEkStaticPrefix(dir, isDiamond);
+          const frames = getFramesByPrefix(ekAtlas.frames, prefix);
+          const frame = frames[0];
+          if (frame) {
+            ctx.save();
+            if (hue && (confirmTimer > 0 || held)) ctx.filter = `hue-rotate(${hue}deg)`;
+            drawSparrowFrame(ctx, ekAtlas.image, frame, x, y, noteScale, noteScale, 'center', ekAtlas.sheetScale);
+            ctx.restore();
+            continue;
+          }
+        }
 
         if (isDiamond) {
           this.drawDiamondSprite(
@@ -3320,7 +3634,10 @@ export class FnfGameLoop {
         const frames = getFramesByPrefix(notesAtlas.frames, prefix);
         const frame = frames[0];
         if (frame) {
+          ctx.save();
+          if (hue && (confirmTimer > 0 || held)) ctx.filter = `hue-rotate(${hue}deg)`;
           drawSparrowFrame(ctx, notesAtlas.image, frame, x, y, noteScale, noteScale, 'center');
+          ctx.restore();
         }
       }
     }
@@ -3340,8 +3657,14 @@ export class FnfGameLoop {
         if (note.hit && note.sustainLengthMs <= 0) continue;
         if (this.settings.middlescroll && !note.isPlayer) continue;
 
-        const localLane = note.isPlayer ? note.lane : Math.max(0, note.lane - this.activeKeyCount);
-        const isDiamond = Boolean(laneSpecs[localLane]?.isCenterDiamond);
+        const localLane = Math.max(
+          0,
+          Math.min(this.activeKeyCount - 1, note.isPlayer ? note.lane : note.lane - this.activeKeyCount)
+        );
+        const spec = laneSpecs[localLane];
+        const isDiamond = Boolean(spec?.isCenterDiamond);
+        const ekColor = spec?.ekColorName || 'purple';
+        const hue = spec?.hueRotateDeg || 0;
         const mod = this.getModchartOffset(localLane, note.isPlayer, effectiveTimeMs);
         const baseReceptorY = receptorY + mod.dy;
 
@@ -3363,77 +3686,104 @@ export class FnfGameLoop {
         if (note.sustainLengthMs > 0) {
           const startY = note.holding ? baseReceptorY : headY;
           const spanPx = Math.abs(tailY - startY);
-          if (isDiamond && spanPx > 6) {
+          const pieceSource =
+            useEkSkin && ekAtlas ? ekAtlas : notesAtlas;
+          const pieceFrames =
+            useEkSkin && ekAtlas
+              ? getFramesByPrefix(ekAtlas.frames, `${ekColor} hold piece`)
+              : getFramesByPrefix(notesAtlas.frames, HOLD_PIECE_PREFIXES[note.direction]);
+          const endFrames =
+            useEkSkin && ekAtlas
+              ? getFramesByPrefix(ekAtlas.frames, `${ekColor} hold end`)
+              : getFramesByPrefix(notesAtlas.frames, HOLD_END_PREFIXES[note.direction]);
+          if (pieceFrames[0] && spanPx > 6) {
+            const pf = pieceFrames[0];
+            const pieceW = pf.width * noteScale * pieceSource.sheetScale;
+            const endH = endFrames[0] ? endFrames[0].height * noteScale * pieceSource.sheetScale : 28;
+            const bodyLen = Math.max(0, spanPx - endH * 0.5);
+
+            ctx.save();
+            ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 0.72 : 0.62;
+            if (hue) ctx.filter = `hue-rotate(${hue}deg)`;
+            const drawTop = this.settings.downscroll ? startY - bodyLen : startY;
+            if (bodyLen > 1) {
+              ctx.drawImage(
+                pieceSource.image,
+                pf.x,
+                pf.y,
+                pf.width,
+                pf.height,
+                laneX - pieceW * 0.5,
+                drawTop,
+                pieceW,
+                bodyLen
+              );
+            }
+            if (endFrames[0]) {
+              const ef = endFrames[0];
+              const ew = ef.width * noteScale * pieceSource.sheetScale;
+              const eh = ef.height * noteScale * pieceSource.sheetScale;
+              if (this.settings.downscroll) {
+                ctx.save();
+                ctx.translate(laneX, tailY + eh * 0.5);
+                ctx.scale(1, -1);
+                ctx.drawImage(pieceSource.image, ef.x, ef.y, ef.width, ef.height, -ew * 0.5, -eh * 0.5, ew, eh);
+                ctx.restore();
+              } else {
+                ctx.drawImage(
+                  pieceSource.image,
+                  ef.x,
+                  ef.y,
+                  ef.width,
+                  ef.height,
+                  laneX - ew * 0.5,
+                  tailY - eh * 0.5,
+                  ew,
+                  eh
+                );
+              }
+            }
+            ctx.restore();
+          } else if (isDiamond && spanPx > 6) {
             ctx.save();
             ctx.globalAlpha = note.missed ? 0.35 : 0.72;
             ctx.fillStyle = '#f59e0b';
             const top = Math.min(startY, tailY);
             ctx.fillRect(laneX - 10 * noteScale, top, 20 * noteScale, spanPx);
             ctx.restore();
-          } else {
-            const pieceFrames = getFramesByPrefix(notesAtlas.frames, HOLD_PIECE_PREFIXES[note.direction]);
-            const endFrames = getFramesByPrefix(notesAtlas.frames, HOLD_END_PREFIXES[note.direction]);
-            if (pieceFrames[0] && spanPx > 6) {
-              const pf = pieceFrames[0];
-              const pieceW = pf.width * noteScale;
-              const endH = endFrames[0] ? endFrames[0].height * noteScale : 28;
-              const bodyLen = Math.max(0, spanPx - endH * 0.5);
-
-              ctx.save();
-              ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 0.72 : 0.62;
-              const drawTop = this.settings.downscroll ? startY - bodyLen : startY;
-              if (bodyLen > 1) {
-                ctx.drawImage(
-                  notesAtlas.image,
-                  pf.x,
-                  pf.y,
-                  pf.width,
-                  pf.height,
-                  laneX - pieceW * 0.5,
-                  drawTop,
-                  pieceW,
-                  bodyLen
-                );
-              }
-              if (endFrames[0]) {
-                const ef = endFrames[0];
-                const ew = ef.width * noteScale;
-                const eh = ef.height * noteScale;
-                if (this.settings.downscroll) {
-                  ctx.save();
-                  ctx.translate(laneX, tailY + eh * 0.5);
-                  ctx.scale(1, -1);
-                  ctx.drawImage(notesAtlas.image, ef.x, ef.y, ef.width, ef.height, -ew * 0.5, -eh * 0.5, ew, eh);
-                  ctx.restore();
-                } else {
-                  ctx.drawImage(
-                    notesAtlas.image,
-                    ef.x,
-                    ef.y,
-                    ef.width,
-                    ef.height,
-                    laneX - ew * 0.5,
-                    tailY - eh * 0.5,
-                    ew,
-                    eh
-                  );
-                }
-              }
-              ctx.restore();
-            }
           }
         }
 
-        // Draw Note Head (Center Diamond + Custom Indie Cross / Weekend 1 / Psych note types)
+        // Draw Note Head (Randomizer Any-Sprite Override, 1K..20K EK Skin, Center Diamond & Special Note Mechanics)
         if (!note.hit) {
           ctx.save();
           ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 1 : 0.88;
-          if (isDiamond) {
+          if (this.randomNoteSprite && this.chart?.songId === 'randomizer-mix') {
+            const box = 112 * noteScale;
+            if (hue) ctx.filter = `hue-rotate(${hue}deg)`;
+            this.drawRandomSpriteCentered(ctx, this.randomNoteSprite, laneX, headY, box, box);
+            ctx.filter = 'none';
+            ctx.strokeStyle = spec?.color || '#ffffff';
+            ctx.lineWidth = Math.max(1.5, 3 * noteScale);
+            ctx.beginPath();
+            ctx.arc(laneX, headY, 44 * noteScale, 0, Math.PI * 2);
+            ctx.stroke();
+          } else if (useEkSkin && ekAtlas) {
+            const ekFrames = resolveEkHeadFrames(ekColor);
+            const enf = ekFrames[0];
+            if (enf) {
+              if (hue) ctx.filter = `hue-rotate(${hue}deg)`;
+              drawSparrowFrame(ctx, ekAtlas.image, enf, laneX, headY, noteScale, noteScale, 'center', ekAtlas.sheetScale);
+            } else {
+              this.drawDiamondSprite(ctx, laneX, headY, diamondSize, 'note');
+            }
+          } else if (isDiamond) {
             this.drawDiamondSprite(ctx, laneX, headY, diamondSize, 'note');
           } else {
             const noteFrames = getFramesByPrefix(notesAtlas.frames, NOTE_PREFIXES[note.direction]);
             const nf = noteFrames[0];
             if (nf) {
+              if (hue) ctx.filter = `hue-rotate(${hue}deg)`;
               drawSparrowFrame(ctx, notesAtlas.image, nf, laneX, headY, noteScale, noteScale, 'center');
             }
           }
@@ -3607,17 +3957,54 @@ export class FnfGameLoop {
     // 7. Draw Health Bar + Bopping Icons
     this.renderHealthBar(ctx);
 
-    // 8. Cuphead Card Gauge Bottom-Right
-    if (this.stage?.id === 'cupField' || this.stage?.id === 'devilHall' || this.cupCardPct > 0) {
+    // 8. Cuphead Card Gauge Bottom-Right (ONLY active on Cuphead songs or Randomizer cup_attacks)
+    if (this.isCupheadEnabled()) {
       const cardAtlas = this.stage?.extraAtlases?.get('cupCards');
+      const cardEmpty = this.stage?.extraImages?.get('cardEmpty');
+      const cardFull = this.stage?.extraImages?.get('cardFull');
+      const gx = VIRTUAL_WIDTH - 96;
+      const gy = VIRTUAL_HEIGHT - 86;
+
+      if (cardEmpty && cardFull) {
+        const w = 104;
+        const h = Math.round((cardEmpty.height / Math.max(1, cardEmpty.width)) * w);
+        const bx = gx - w * 0.5;
+        const by = gy - h * 0.5;
+        ctx.save();
+        ctx.drawImage(cardEmpty, bx, by, w, h);
+        const pct = Math.max(0, Math.min(1, this.cupCardPct / 100));
+        if (pct > 0.01) {
+          const fillH = h * pct;
+          ctx.drawImage(
+            cardFull,
+            0,
+            cardFull.height * (1 - pct),
+            cardFull.width,
+            cardFull.height * pct,
+            bx,
+            by + (h - fillH),
+            w,
+            fillH
+          );
+        }
+        ctx.restore();
+      }
+
       if (cardAtlas) {
-        const cardPrefix = this.cupCardPct >= 100 ? 'Card Filled instance 1' : 'Card Normal Pop out instance 1';
+        const cardPrefix =
+          this.cupCardAnim === 'used' && this.cupCardAnimMs < 550
+            ? 'Card Used instance '
+            : this.cupCardAnim === 'parry' && this.cupCardAnimMs < 550
+              ? 'PARRY Card Pop out  instance '
+              : this.cupCardPct >= 100
+                ? 'Card Filled instance '
+                : 'Card Normal Pop out instance ';
         const cFrames = getFramesByPrefix(cardAtlas.frames, cardPrefix);
         if (cFrames.length > 0) {
-          const cf = cFrames[Math.floor((performance.now() / 55) % cFrames.length)];
+          const cf = cFrames[Math.floor((this.cupCardAnimMs / 45) % cFrames.length)];
           ctx.save();
-          ctx.globalAlpha = 0.55 + 0.45 * (this.cupCardPct / 100);
-          drawSparrowFrame(ctx, cardAtlas.image, cf, VIRTUAL_WIDTH - 92, VIRTUAL_HEIGHT - 84, 0.72, 0.72, 'center', cardAtlas.sheetScale);
+          ctx.globalAlpha = this.cupCardPct >= 100 ? 1 : 0.72 + 0.28 * (this.cupCardPct / 100);
+          drawSparrowFrame(ctx, cardAtlas.image, cf, gx, gy, 0.72, 0.72, 'center', cardAtlas.sheetScale);
           ctx.restore();
         }
       }
@@ -3719,7 +4106,7 @@ export class FnfGameLoop {
       if (e.code === 'ArrowRight' || e.code === 'KeyD') this.utMoveKeys.right = true;
     }
     if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyE') {
-      if (this.stage?.id === 'cupField' || this.stage?.id === 'devilHall' || this.cupCardPct >= 100) {
+      if (this.isCupheadEnabled() && canTriggerCupAttack(this.cupCardPct, this.cupAttackCooldownMs)) {
         e.preventDefault();
         this.triggerCupAttack();
         return;

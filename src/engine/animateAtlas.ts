@@ -44,6 +44,7 @@ export interface BtaFrame {
 
 export interface BtaLayer {
   LN?: string;
+  LT?: string;
   FR: BtaFrame[];
 }
 
@@ -227,6 +228,7 @@ function computeTimelineBounds(
   ) {
     if (depth > 16) return;
     for (let li = layers.length - 1; li >= 0; li--) {
+      if (layers[li].LT === 'Clp') continue;
       const fr = findFrameAt(layers[li].FR || [], fIdx);
       if (!fr) continue;
       const localElapsed = fIdx - (fr.I || 0);
@@ -288,15 +290,29 @@ function renderLayersDirect(
   atlas: AnimateAtlasAsset,
   layers: BtaLayer[],
   fIdx: number,
-  depth: number
+  depth: number,
+  mouthOverlay?: { atlas: AnimateAtlasAsset; frameIdx: number } | null
 ): void {
   if (depth > 16) return;
   const { sprites, symbols, image } = atlas;
   for (let li = layers.length - 1; li >= 0; li--) {
-    const fr = findFrameAt(layers[li].FR || [], fIdx);
+    if (layers[li].LT === 'Clp') continue;
+    const layerFrames = layers[li].FR || [];
+    const fr = findFrameAt(layerFrames, fIdx);
     if (!fr) continue;
     const localElapsed = fIdx - (fr.I || 0);
-    for (const el of fr.E || []) {
+    let elements = fr.E || [];
+    // If an Adobe Animate symbol places a mouth element on frame 0 and subsequent keyframes omit the mouth (either empty OR only body elements), carry the mouth element forward.
+    const hasMouthInFrame = elements.some((e) => e.SI && /(?:^|\s|_)mouth/i.test(e.SI.SN));
+    if (!hasMouthInFrame && layerFrames.length > 0) {
+      const f0Mouths = (layerFrames[0].E || []).filter(
+        (e) => e.SI && /(?:^|\s|_)mouth/i.test(e.SI.SN)
+      );
+      if (f0Mouths.length > 0) {
+        elements = elements.length === 0 ? layerFrames[0].E || [] : [...elements, ...f0Mouths];
+      }
+    }
+    for (const el of elements) {
       if (el.ASI) {
         const sp = sprites.get(String(el.ASI.N));
         if (!sp) continue;
@@ -329,7 +345,12 @@ function renderLayersDirect(
         if (el.SI.C && typeof el.SI.C.AM === 'number') {
           ctx.globalAlpha *= Math.max(0, Math.min(1, el.SI.C.AM));
         }
-        renderLayersDirect(ctx, atlas, sym.TL?.L || [], childFrame, depth + 1);
+        const isMouthSym = /(?:^|\s|_)mouth/i.test(el.SI.SN) && !/dont\s*override/i.test(el.SI.SN);
+        if (isMouthSym && mouthOverlay) {
+          renderLayersDirect(ctx, mouthOverlay.atlas, mouthOverlay.atlas.anim.AN?.TL?.L || [], mouthOverlay.frameIdx, depth + 1, null);
+        } else {
+          renderLayersDirect(ctx, atlas, sym.TL?.L || [], childFrame, depth + 1, mouthOverlay);
+        }
         ctx.restore();
       }
     }
@@ -339,9 +360,14 @@ function renderLayersDirect(
 export function drawAnimateAtlasFrame(
   ctx: CanvasRenderingContext2D,
   atlas: AnimateAtlasAsset,
-  timelineFrame: number
+  timelineFrame: number,
+  mouthOverlay?: { atlas: AnimateAtlasAsset; frameIdx: number } | null
 ): void {
   const fIdx = Math.floor(timelineFrame);
+  if (mouthOverlay) {
+    renderLayersDirect(ctx, atlas, atlas.anim.AN?.TL?.L || [], fIdx, 0, mouthOverlay);
+    return;
+  }
   let cached = atlas.frameCache.get(fIdx);
 
   if (!cached && typeof document !== 'undefined') {
@@ -358,7 +384,7 @@ export function drawAnimateAtlasFrame(
     const octx = offscreen.getContext('2d');
     if (octx) {
       octx.translate(-minX, -minY);
-      renderLayersDirect(octx, atlas, atlas.anim.AN?.TL?.L || [], fIdx, 0);
+      renderLayersDirect(octx, atlas, atlas.anim.AN?.TL?.L || [], fIdx, 0, null);
       cached = { canvas: offscreen, minX, minY };
       atlas.frameCache.set(fIdx, cached);
     }
@@ -367,6 +393,6 @@ export function drawAnimateAtlasFrame(
   if (cached) {
     ctx.drawImage(cached.canvas, cached.minX, cached.minY);
   } else {
-    renderLayersDirect(ctx, atlas, atlas.anim.AN?.TL?.L || [], fIdx, 0);
+    renderLayersDirect(ctx, atlas, atlas.anim.AN?.TL?.L || [], fIdx, 0, null);
   }
 }

@@ -158,6 +158,8 @@ async function startServer() {
     'brightfyregit/Indie-Cross-Public',
     'FuseIsHere813/VsDave',
     'JordanSantiagoYT/Mods-for-JS-Engine',
+    'TheZoroForce240/FNF-Extra-Keys-V2',
+    'FunkinExtraKeys/FNF-PsychEngine-EK',
   ]);
 
   app.get('/api/gh/:owner/:repo/:branch/*', async (req, res) => {
@@ -187,7 +189,7 @@ async function startServer() {
         return;
       }
 
-      const upstreamUrl = `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${rel}`;
+      const upstreamUrl = encodeURI(`https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${rel}`);
       const upstream = await fetch(upstreamUrl);
       if (!upstream.ok) {
         res.status(upstream.status).json({ error: `Mod asset not found: ${repoKey}/${rel}` });

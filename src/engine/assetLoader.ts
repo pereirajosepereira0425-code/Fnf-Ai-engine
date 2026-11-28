@@ -47,6 +47,15 @@ export interface LoadedStage {
   extraChars?: Map<string, LoadedCharacter>;
   extraAtlases?: Map<string, SparrowAtlasAsset>;
   extraImages?: Map<string, HTMLImageElement>;
+  extraAnimateProps?: Map<string, AnimateAtlasAsset>;
+}
+
+export interface RandomSpriteResource {
+  url: string;
+  kind: 'image' | 'sparrow' | 'animate';
+  image?: HTMLImageElement | null;
+  sparrow?: SparrowAtlasAsset | null;
+  animate?: AnimateAtlasAsset | null;
 }
 
 const imageCache = new Map<string, Promise<HTMLImageElement | null>>();
@@ -189,7 +198,7 @@ export async function loadJson<T>(relPath: string): Promise<T | null> {
       return null;
     }
     try {
-      return JSON.parse(txt) as T;
+      return JSON.parse(txt.replace(/^\uFEFF/, '')) as T;
     } catch {
       jsonCache.delete(relPath);
       return null;
@@ -268,6 +277,44 @@ export async function loadAnimateAtlas(dirRelPath: string): Promise<AnimateAtlas
   ]);
   if (!anim || !spritemap || !img) return null;
   return buildAnimateAtlasAsset(anim, spritemap, img);
+}
+
+let ekNotesPromise: Promise<SparrowAtlasAsset | null> | null = null;
+export function loadExtraKeysNotesAtlas(): Promise<SparrowAtlasAsset | null> {
+  if (!ekNotesPromise) {
+    ekNotesPromise = loadSparrowAtlas(
+      resolveGithubModUrl('TheZoroForce240/FNF-Extra-Keys-V2', 'master', 'assets/shared/images/noteassets/NOTE_assets')
+    );
+  }
+  return ekNotesPromise;
+}
+
+export async function loadRandomSpriteResource(
+  url: string,
+  hintKind?: 'image' | 'sparrow' | 'animate'
+): Promise<RandomSpriteResource | null> {
+  if (!url) return null;
+  const cleanNoExt = url.replace(/\.(png|xml|json|txt)$/i, '');
+  if (hintKind === 'animate') {
+    const animate = await loadAnimateAtlas(cleanNoExt);
+    if (animate) return { url, kind: 'animate', animate };
+  }
+  if (hintKind === 'sparrow') {
+    const sparrow = await loadSparrowAtlas(cleanNoExt);
+    if (sparrow) return { url, kind: 'sparrow', sparrow };
+  }
+  if (hintKind === 'image' || url.toLowerCase().endsWith('.png')) {
+    const image = await loadImage(url.toLowerCase().endsWith('.png') ? url : `${cleanNoExt}.png`);
+    if (image) return { url, kind: 'image', image };
+  }
+  // Auto-detect fallback: try Sparrow XML, then PNG image, then Animate directory
+  const sp = await loadSparrowAtlas(cleanNoExt);
+  if (sp) return { url, kind: 'sparrow', sparrow: sp };
+  const img = await loadImage(url.toLowerCase().endsWith('.png') ? url : `${cleanNoExt}.png`);
+  if (img) return { url, kind: 'image', image: img };
+  const an = await loadAnimateAtlas(cleanNoExt);
+  if (an) return { url, kind: 'animate', animate: an };
+  return null;
 }
 
 /**
@@ -521,6 +568,27 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
       { name: 'singDOWNmiss', prefix: 'D-Miss instance 1', frameRate: 24, looped: false },
       { name: 'singUPmiss', prefix: 'U-Miss instance 1', frameRate: 24, looped: false },
       { name: 'singRIGHTmiss', prefix: 'R-Miss instance 1', frameRate: 24, looped: false },
+    ],
+  },
+  bfRain: {
+    name: 'Boyfriend (Cuphead Rain)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/BoyFriend_Rain'),
+    flipX: true,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'BF idle dance instance ', frameRate: 24, looped: false },
+      { name: 'singLEFT', prefix: 'BF NOTE LEFT instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'BF NOTE DOWN instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'BF NOTE UP instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'BF NOTE RIGHT instance ', frameRate: 24, looped: false },
+      { name: 'singLEFTmiss', prefix: 'BF NOTE LEFT MISS instance ', frameRate: 24, looped: false },
+      { name: 'singDOWNmiss', prefix: 'BF NOTE DOWN MISS instance ', frameRate: 24, looped: false },
+      { name: 'singUPmiss', prefix: 'BF NOTE UP MISS instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHTmiss', prefix: 'BF NOTE RIGHT MISS instance ', frameRate: 24, looped: false },
+      { name: 'attack', prefix: '0BF attack instance ', frameRate: 24, looped: false },
+      { name: 'dodge', prefix: 'boyfriend dodge instance ', frameRate: 24, looped: false },
+      { name: 'hit', prefix: 'BF hit instance ', frameRate: 24, looped: false },
     ],
   },
   sans: {
@@ -1448,6 +1516,7 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
   const extraChars = new Map<string, LoadedCharacter>();
   const extraAtlases = new Map<string, SparrowAtlasAsset>();
   const extraImages = new Map<string, HTMLImageElement>();
+  const extraAnimateProps = new Map<string, AnimateAtlasAsset>();
 
   if (stageId === 'school' || stageId === 'schoolErect') {
     for (const prop of config.props || []) {
@@ -1462,20 +1531,25 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
   }
 
   if (stageId === 'sserafim') {
-    const [yunjin, chaewon, eunchae, floorImg, dustMidImg, dustBackImg] = await Promise.all([
-      loadCharacter('sserafim-yunjin'),
-      loadCharacter('sserafim-chaewon'),
-      loadCharacter('sserafim-eunchae'),
-      loadImage('sserafim/images/floor.png'),
-      loadImage('sserafim/images/dust/dustMid.png'),
-      loadImage('sserafim/images/dust/dustBack.png'),
-    ]);
+    const [yunjin, chaewon, eunchae, floorImg, dustMidImg, dustBackImg, lipsync, lipsyncYunjin] =
+      await Promise.all([
+        loadCharacter('sserafim-yunjin'),
+        loadCharacter('sserafim-chaewon'),
+        loadCharacter('sserafim-eunchae'),
+        loadImage('sserafim/images/floor.png'),
+        loadImage('sserafim/images/dust/dustMid.png'),
+        loadImage('sserafim/images/dust/dustBack.png'),
+        loadAnimateAtlas('sserafim/images/sserafim-lipsync'),
+        loadAnimateAtlas('sserafim/images/sserafim-lipsync-yunjin'),
+      ]);
     if (yunjin) extraChars.set('yunjin', yunjin);
     if (chaewon) extraChars.set('chaewon', chaewon);
     if (eunchae) extraChars.set('eunchae', eunchae);
     if (floorImg) extraImages.set('floor', floorImg);
     if (dustMidImg) extraImages.set('dustMid', dustMidImg);
     if (dustBackImg) extraImages.set('dustBack', dustBackImg);
+    if (lipsync) extraAnimateProps.set('lipsync', lipsync);
+    if (lipsyncYunjin) extraAnimateProps.set('lipsyncYunjin', lipsyncYunjin);
   } else if (stageId === 'cupField' || stageId === 'devilHall') {
     const [
       rn0,
@@ -1485,9 +1559,13 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
       hadokenAtlas,
       roundaboutAtlas,
       pewAtlas,
+      greenAtlas,
       nmAttackAtlas,
       nmBullAtlas,
       cardAtlas,
+      cardEmptyImg,
+      cardFullImg,
+      bfRainChar,
     ] = await Promise.all([
       loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/angry/CH-RN-00.png')),
       loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/angry/CH-RN-01.png')),
@@ -1496,20 +1574,28 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/Cuphead Hadoken')),
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/Roundabout')),
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/Cupheadshoot')),
+      loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/GreenShit')),
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/NMcupheadAttacks')),
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/bull/NMcupheadBull')),
       loadSparrowAtlas(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/Cardcrap')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/cardempty.png')),
+      loadImage(resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/cardfull.png')),
+      loadCharacter('bfRain'),
     ]);
     if (rn0) extraImages.set('rn0', rn0);
     if (rn1) extraImages.set('rn1', rn1);
     if (rn2) extraImages.set('rn2', rn2);
+    if (cardEmptyImg) extraImages.set('cardEmpty', cardEmptyImg);
+    if (cardFullImg) extraImages.set('cardFull', cardFullImg);
     if (rainAtlas) extraAtlases.set('cupRain', rainAtlas);
     if (hadokenAtlas) extraAtlases.set('cupHadoken', hadokenAtlas);
     if (roundaboutAtlas) extraAtlases.set('cupRoundabout', roundaboutAtlas);
     if (pewAtlas) extraAtlases.set('cupPew', pewAtlas);
+    if (greenAtlas) extraAtlases.set('cupGreen', greenAtlas);
     if (nmAttackAtlas) extraAtlases.set('nmCupAttacks', nmAttackAtlas);
     if (nmBullAtlas) extraAtlases.set('nmCupBull', nmBullAtlas);
     if (cardAtlas) extraAtlases.set('cupCards', cardAtlas);
+    if (bfRainChar) extraChars.set('bfRain', bfRainChar);
   } else if (stageId === 'sansHall') {
     const [
       cardodge,
@@ -1569,6 +1655,7 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
     extraChars,
     extraAtlases,
     extraImages,
+    extraAnimateProps,
   };
 }
 

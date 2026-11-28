@@ -1,11 +1,11 @@
 import type { ChartEvent, ChartNote, KeyCount, NoteDirection, ParsedChart, TimeChange } from './types';
-import { MULTI_KEY_DIRECTIONS } from './inputUtils';
+import { buildMultiKeyDirections, clampKeyCount } from './inputUtils';
 
 function inferKeyCount(rawKeyCount: unknown, maxRawLane: number): KeyCount {
-  if (rawKeyCount === 6 || rawKeyCount === 7 || rawKeyCount === 9 || rawKeyCount === 4) {
-    return rawKeyCount;
+  if (typeof rawKeyCount === 'number' && Number.isFinite(rawKeyCount) && rawKeyCount >= 1) {
+    return clampKeyCount(rawKeyCount);
   }
-  if (maxRawLane >= 14) return 9;
+  if (maxRawLane >= 14) return Math.min(20, Math.max(9, Math.floor((maxRawLane + 2) / 2)));
   if (maxRawLane >= 12) return 7;
   if (maxRawLane >= 8) return 6;
   return 4;
@@ -102,7 +102,7 @@ export function parseVSliceChart(
 
   const maxRawLane = diffNotes.reduce((m, r) => Math.max(m, Number(r.d) || 0), 0);
   const keyCount = inferKeyCount(chartRaw.keyCount, maxRawLane);
-  const dirs = MULTI_KEY_DIRECTIONS[keyCount];
+  const dirs = buildMultiKeyDirections(keyCount);
 
   const notes: ChartNote[] = diffNotes
     .map((raw, idx) => {
@@ -205,18 +205,18 @@ export function parseLegacyFNFChart(
       );
   const legacyKeyCount: KeyCount = isIC
     ? 4
-    : s.keyCount === 4 || s.keyCount === 6 || s.keyCount === 7 || s.keyCount === 9
-      ? s.keyCount
+    : typeof s.keyCount === 'number' && s.keyCount >= 1
+      ? clampKeyCount(s.keyCount)
       : s.mania !== undefined && maniaKeyMap[s.mania]
         ? maniaKeyMap[s.mania]
         : maxSectionLane >= 14
-          ? 9
+          ? clampKeyCount(Math.max(9, Math.floor((maxSectionLane + 2) / 2)))
           : maxSectionLane >= 12
             ? 7
             : maxSectionLane >= 8
               ? 6
               : 4;
-  const legacyDirs = MULTI_KEY_DIRECTIONS[legacyKeyCount];
+  const legacyDirs = buildMultiKeyDirections(legacyKeyCount);
 
   let sectionTime = 0;
   let beatCounter = 0;
@@ -253,11 +253,13 @@ export function parseLegacyFNFChart(
       const resolvedKind =
         isIC && icType > 0
           ? mapIndieCrossNoteType(icType)
-          : section.altAnim || kind === 'Alt Animation'
-            ? 'alt'
-            : typeof kind === 'string' && kind.length > 0
-              ? kind
-              : undefined;
+          : kind === 'GF Sing'
+            ? 'gf'
+            : section.altAnim || kind === 'Alt Animation'
+              ? 'alt'
+              : typeof kind === 'string' && kind.length > 0
+                ? kind
+                : undefined;
 
       notes.push({
         id: `legacy-${secIdx}-${nIdx}-${t}-${lane}`,
