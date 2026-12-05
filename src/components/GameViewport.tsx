@@ -209,10 +209,12 @@ export function GameViewport({
               <span className="truncate max-w-[140px] sm:max-w-none">{songName}</span>
               <span aria-hidden="true">·</span>
               <span className="capitalize text-[#31b0d1]">{difficulty}</span>
-              {keyCount !== 4 && (
+              {(keyCount !== 4 || stats.yourMixDisplay?.keys) && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="text-[#c24b99]">{keyCount}K</span>
+                  <span className="text-[#c24b99]">
+                    {stats.yourMixDisplay?.keys ? `${stats.yourMixDisplay.keys}K` : `${keyCount}K`}
+                  </span>
                 </>
               )}
               {Math.abs(playbackRate - 1) > 0.01 && (
@@ -245,6 +247,14 @@ export function GameViewport({
                 {formatTime(stats.songTimeMs)} / {formatTime(stats.durationMs)}
               </span>
             </div>
+            {stats.yourMixDisplay && (
+              <div
+                data-testid="your-mix-hud"
+                className="font-mono-num text-[10px] font-extrabold text-[#ff4d6d] hud-stroke-sm truncate max-w-[360px] sm:max-w-[680px]"
+              >
+                👁️ {stats.yourMixDisplay.keys || '5,484,094,245'} KEYS · {stats.yourMixDisplay.notes} NOTES · SPD {stats.yourMixDisplay.speed}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">

@@ -1,0 +1,86 @@
+{
+  "version": "1.0.0",
+  "name": "Sonicexe",
+  "renderType": "sparrow",
+  "assetPath": "characters/sonicAssets",
+  "scale": 1,
+  "isPixel": false,
+  "healthIcon": {
+    "id": "carlos",
+    "isPixel": false
+  },
+  "offsets": [
+    0,
+    0
+  ],
+  "cameraOffsets": [
+    79,
+    -29.5
+  ],
+  "singTime": 4.4,
+  "danceEvery": 2,
+  "flipX": false,
+  "startingAnimation": "idle",
+  "animations": [
+    {
+      "name": "singLEFT",
+      "prefix": "SONICmoveLEFT",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        121.5,
+        22
+      ]
+    },
+    {
+      "name": "singDOWN",
+      "prefix": "SONICmoveDOWN",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        30.5,
+        32
+      ]
+    },
+    {
+      "name": "singUP",
+      "prefix": "SONICmoveUP",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        -49.5,
+        92
+      ]
+    },
+    {
+      "name": "singRIGHT",
+      "prefix": "SONICmoveRIGHT",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        -46.5,
+        95
+      ]
+    },
+    {
+      "name": "Laugh",
+      "prefix": "SONIClaugh",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        0.5,
+        26
+      ]
+    },
+    {
+      "name": "idle",
+      "prefix": "SONICmoveIDLE",
+      "frameRate": 24,
+      "looped": true,
+      "offsets": [
+        -49.5,
+        42
+      ]
+    }
+  ]
+}

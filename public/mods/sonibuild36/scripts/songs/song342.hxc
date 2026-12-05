@@ -1,0 +1,12 @@
+import funkin.play.song.Song;
+
+class Song342 extends Song {
+    public function new() {
+        super("song342");
+    }
+
+    override function onCreate(event:ScriptEvent) {
+        super.onCreate(event);
+
+    }
+}

@@ -1,0 +1,124 @@
+{
+	"renderType": "sparrow",
+	"offsets": [
+		0,
+		0
+	],
+	"applyStageMatrix": false,
+	"startingAnimation": "idle",
+	"healthIcon": {
+		"offsets": [
+			0,
+			0
+		],
+		"isPixel": false,
+		"scale": 1,
+		"flipX": false,
+		"id": "carlos"
+	},
+	"assetPath": "characters/Sonic_EXE_Assets",
+	"healthicon": "icons/carlos",
+	"version": "1.0.0",
+	"healthbar_colors": [
+		146,
+		113,
+		253
+	],
+	"danceEvery": 1,
+	"scale": 1.1,
+	"name": "Sonic.exe",
+	"cameraOffsets": [
+		0,
+		0
+	],
+	"flipX": false,
+	"isPixel": false,
+	"singTime": 8,
+	"atlasSettings": {
+		"applyStageMatrix": false,
+		"swfMode": true,
+		"useRenderTexture": false,
+		"cacheOnLoad": false,
+		"filterQuality": 1
+	},
+	"animations": [
+		{
+			"flipY": false,
+			"offsets": [
+				0,
+				0
+			],
+			"frameRate": 24,
+			"prefix": "SONICmoveIDLE",
+			"animType": "framelabel",
+			"flipX": false,
+			"looped": false,
+			"name": "idle"
+		},
+		{
+			"flipY": false,
+			"offsets": [
+				162,
+				-14
+			],
+			"frameRate": 24,
+			"prefix": "SONICmoveLEFT",
+			"animType": "framelabel",
+			"flipX": false,
+			"looped": false,
+			"name": "singLEFT"
+		},
+		{
+			"flipY": false,
+			"offsets": [
+				113,
+				-19
+			],
+			"frameRate": 24,
+			"prefix": "SONICmoveDOWN",
+			"animType": "framelabel",
+			"flipX": false,
+			"looped": false,
+			"name": "singDOWN"
+		},
+		{
+			"flipY": false,
+			"offsets": [
+				63,
+				-2
+			],
+			"frameRate": 24,
+			"prefix": "sonicImmagetya",
+			"animType": "framelabel",
+			"flipX": false,
+			"looped": false,
+			"name": "IamGOD"
+		},
+		{
+			"flipY": false,
+			"offsets": [
+				16,
+				43
+			],
+			"frameRate": 24,
+			"prefix": "SONICmoveUP",
+			"animType": "framelabel",
+			"flipX": false,
+			"looped": false,
+			"name": "singUP"
+		},
+		{
+			"flipY": false,
+			"offsets": [
+				5,
+				15
+			],
+			"frameRate": 24,
+			"prefix": "SONICmoveRIGHT",
+			"animType": "framelabel",
+			"flipX": false,
+			"looped": false,
+			"name": "singRIGHT"
+		}
+	]
+}

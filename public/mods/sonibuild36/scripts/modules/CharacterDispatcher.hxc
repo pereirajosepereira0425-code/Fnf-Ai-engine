@@ -1,0 +1,452 @@
+import funkin.play.PlayState;
+import funkin.play.character.BaseCharacter;
+import funkin.play.character.CharacterDataParser;
+import funkin.play.character.CharacterType;
+import funkin.modding.module.Module;
+
+
+/**
+ * CharacterDispatcher
+ *
+ * Script-only character manager.
+ *
+ * The three default characters are restored from the song metadata.
+ *
+ * Additional characters are requested by the scripted Song.
+ *
+ * There are NO Change Character chart events involved.
+ */
+class CharacterDispatcher extends Module
+{
+	/**
+	 * Characters loaded for the current song.
+	 */
+	public var characterCache:Array<BaseCharacter> = [];
+
+	/**
+	 * Extra characters requested by the scripted song.
+	 */
+	public var requestedCharacters:Array<String> = [];
+
+
+	public function new()
+	{
+		super('CharacterDispatcher');
+	}
+
+
+	/**
+	 * Called when a song is loaded.
+	 *
+	 * The default BF/Dad/GF are restored from the song metadata.
+	 *
+	 * No chart events are scanned.
+	 */
+	public override function onSongLoaded(event:SongLoadScriptEvent):Void
+	{
+		super.onSongLoaded(event);
+
+		clearCharacters();
+
+		var play = PlayState.instance;
+
+		if (play == null || play.currentStage == null)
+			return;
+
+		var stage = play.currentStage;
+		var chart = play.currentChart;
+
+		if (chart == null || chart.characters == null)
+			return;
+
+		/*
+		 * Restore the characters defined by the song metadata.
+		 */
+		resetDefaultCharacters(
+			chart.characters.player,
+			chart.characters.opponent,
+			chart.characters.girlfriend
+		);
+
+		/*
+		 * Load any additional characters requested by the
+		 * scripted song.
+		 *
+		 * The scripted Song can call:
+		 *
+		 * dispatcher.requestCharacters([
+		 *     "bf-corrupted",
+		 *     "dad-corrupted"
+		 * ]);
+		 *
+		 * before/during song loading.
+		 */
+		for (characterId in requestedCharacters)
+		{
+			loadCharacter(characterId);
+		}
+
+		stage.refresh();
+	}
+
+
+	/**
+	 * Restores BF, Dad and GF to the characters specified
+	 * by the song metadata.
+	 */
+	private function resetDefaultCharacters(
+		playerCharacter:String,
+		opponentCharacter:String,
+		girlfriendCharacter:String
+	):Void
+	{
+		var play = PlayState.instance;
+
+		if (play == null || play.currentStage == null)
+			return;
+
+		var stage = play.currentStage;
+
+
+		/*
+		 * Remove the current BF.
+		 */
+		var oldBF = stage.getBoyfriend(true);
+
+		if (oldBF != null)
+		{
+			oldBF.kill();
+		}
+
+
+		/*
+		 * Remove the current Dad.
+		 */
+		var oldDad = stage.getDad(true);
+
+		if (oldDad != null)
+		{
+			oldDad.kill();
+		}
+
+
+		/*
+		 * Remove the current GF.
+		 */
+		var oldGF = stage.getGirlfriend(true);
+
+		if (oldGF != null)
+		{
+			oldGF.kill();
+		}
+
+
+		/*
+		 * Load the metadata characters.
+		 */
+		var bf = loadCharacter(playerCharacter);
+		var dad = loadCharacter(opponentCharacter);
+		var gf = loadCharacter(girlfriendCharacter);
+
+
+		/*
+		 * Put BF back on the stage.
+		 */
+		if (bf != null)
+		{
+			stage.addCharacter(
+				bf,
+				CharacterType.BF
+			);
+		}
+
+
+		/*
+		 * Put Dad back on the stage.
+		 */
+		if (dad != null)
+		{
+			stage.addCharacter(
+				dad,
+				CharacterType.DAD
+			);
+		}
+
+
+		/*
+		 * Put GF back on the stage.
+		 */
+		if (gf != null)
+		{
+			stage.addCharacter(
+				gf,
+				CharacterType.GF
+			);
+		}
+	}
+
+
+	/**
+	 * Request multiple additional characters.
+	 *
+	 * These do not replace the default song characters.
+	 *
+	 * Example:
+	 *
+	 * dispatcher.requestCharacters([
+	 *     "bf-corrupted",
+	 *     "dad-corrupted",
+	 *     "pico"
+	 * ]);
+	 */
+	public function requestCharacters(
+		characters:Array<String>
+	):Void
+	{
+		if (characters == null)
+			return;
+
+		for (characterId in characters)
+		{
+			requestCharacter(characterId);
+		}
+	}
+
+
+	/**
+	 * Request one additional character.
+	 */
+	public function requestCharacter(
+		characterId:String
+	):Void
+	{
+		if (characterId == null || characterId == '')
+			return;
+
+		/*
+		 * Don't request the same character twice.
+		 */
+		if (requestedCharacters.indexOf(characterId) != -1)
+			return;
+
+		requestedCharacters.push(characterId);
+
+		/*
+		 * Load it immediately if the dispatcher is already
+		 * active in a song.
+		 */
+		loadCharacter(characterId);
+	}
+
+
+	/**
+	 * Loads a character into the cache.
+	 */
+	public function loadCharacter(
+		characterId:String
+	):Null<BaseCharacter>
+	{
+		if (characterId == null || characterId == '')
+			return null;
+
+
+		/*
+		 * Check whether it is already cached.
+		 */
+		for (character in characterCache)
+		{
+			if (character.characterId == characterId)
+				return character;
+		}
+
+
+		/*
+		 * Fetch the character from V-Slice.
+		 */
+		var newCharacter:Null<BaseCharacter> =
+			CharacterDataParser.fetchCharacter(
+				characterId
+			);
+
+
+		if (newCharacter == null)
+		{
+			trace(
+				'[CharacterDispatcher] Could not load character: '
+				+ characterId
+			);
+
+			return null;
+		}
+
+
+		/*
+		 * Store the character.
+		 */
+		characterCache.push(newCharacter);
+
+		return newCharacter;
+	}
+
+
+	/**
+	 * Gets a character from the cache.
+	 *
+	 * If it isn't cached yet, it will be loaded.
+	 */
+	public function getCharacter(
+		characterId:String
+	):Null<BaseCharacter>
+	{
+		if (characterId == null || characterId == '')
+			return null;
+
+
+		for (character in characterCache)
+		{
+			if (character.characterId == characterId)
+				return character;
+		}
+
+
+		return loadCharacter(characterId);
+	}
+
+
+	/**
+	 * Switches the current character.
+	 *
+	 * This is the replacement for the old
+	 * Change Character event.
+	 *
+	 * Example:
+	 *
+	 * dispatcher.switchCharacter(
+	 *     "bf-corrupted",
+	 *     CharacterType.BF
+	 * );
+	 */
+	public function switchCharacter(
+		characterId:String,
+		type:CharacterType
+	):Bool
+	{
+		var play = PlayState.instance;
+
+		if (play == null || play.currentStage == null)
+			return false;
+
+		var stage = play.currentStage;
+
+
+		/*
+		 * Get/load the requested character.
+		 */
+		var newCharacter:Null<BaseCharacter> =
+			getCharacter(characterId);
+
+		if (newCharacter == null)
+			return false;
+
+
+		/*
+		 * Remove the current character.
+		 */
+		var oldCharacter:Null<BaseCharacter> = null;
+
+		switch (type)
+		{
+			case CharacterType.BF:
+				oldCharacter = stage.getBoyfriend(true);
+
+			case CharacterType.DAD:
+				oldCharacter = stage.getDad(true);
+
+			case CharacterType.GF:
+				oldCharacter = stage.getGirlfriend(true);
+
+			default:
+				return false;
+		}
+
+
+		/*
+		 * Preserve the current character's position.
+		 */
+		if (oldCharacter != null)
+		{
+			newCharacter.x = oldCharacter.x;
+			newCharacter.y = oldCharacter.y;
+		}
+
+
+		/*
+		 * Add the new character to the stage.
+		 */
+		stage.addCharacter(
+			newCharacter,
+			type
+		);
+
+
+		/*
+		 * Re-sort the stage.
+		 */
+		stage.refresh();
+
+
+		return true;
+	}
+
+
+	/**
+	 * Switch the boyfriend.
+	 */
+	public function switchBoyfriend(
+		characterId:String
+	):Bool
+	{
+		return switchCharacter(
+			characterId,
+			CharacterType.BF
+		);
+	}
+
+
+	/**
+	 * Switch the opponent.
+	 */
+	public function switchOpponent(
+		characterId:String
+	):Bool
+	{
+		return switchCharacter(
+			characterId,
+			CharacterType.DAD
+		);
+	}
+
+
+	/**
+	 * Switch the girlfriend.
+	 */
+	public function switchGirlfriend(
+		characterId:String
+	):Bool
+	{
+		return switchCharacter(
+			characterId,
+			CharacterType.GF
+		);
+	}
+
+
+	/**
+	 * Clears everything when a new song loads.
+	 */
+	private function clearCharacters():Void
+	{
+		characterCache = [];
+		requestedCharacters = [];
+	}
+}

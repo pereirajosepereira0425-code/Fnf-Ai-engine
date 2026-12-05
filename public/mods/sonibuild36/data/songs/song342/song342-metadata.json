@@ -1,0 +1,41 @@
+{
+ "version": "2.2.4",
+ "songName": "song342",
+ "artist": "sanco the fox",
+ "charter": "sanco the fox",
+ "offsets": { },
+ "playData": {
+  "difficulties": [
+   "hard"
+  ],
+  "characters": {
+   "player": "bf",
+   "girlfriend": "gfjav",
+   "opponent": "sonic-exe",
+   "opponentVocals": [
+    "sonic-exe"
+   ],
+   "playerVocals": [
+    "bf"
+   ]
+  },
+  "stage": "fakehill",
+  "noteStyle": "funkin",
+  "ratings": {
+   "easy": 1,
+   "normal": 1,
+   "hard": 7
+  },
+  "album": "jav",
+  "stickerPack": "default"
+ },
+ "generatedBy": "Friday Night Funkin' - v0.8.6",
+ "timeChanges": [
+  {
+   "t": 0,
+   "b": 0,
+   "bpm": 200,
+   "bt": [4, 4, 4, 4]
+  }
+ ]
+}

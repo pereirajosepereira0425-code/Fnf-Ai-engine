@@ -54,6 +54,8 @@ export const RANDOMIZER_STAGE_POOL: string[] = [
   'daveHouse',
   'bambiFarm',
   'dave3d',
+  'fakehill',
+  'glitchill',
 ];
 
 export const RANDOMIZER_PLAYER_POOL: string[] = [
@@ -110,6 +112,9 @@ export const RANDOMIZER_OPPONENT_POOL: string[] = [
   'dave-3d',
   'bambi',
   'bambi-unfair',
+  'sonic-exe',
+  'javier',
+  'javier_quieto',
 ];
 
 export const RANDOMIZER_GF_POOL: string[] = [
@@ -124,6 +129,7 @@ export const RANDOMIZER_GF_POOL: string[] = [
   'nene-pixel',
   'scootaloo',
   'sserafim-gf',
+  'gfjav',
 ];
 
 export const RANDOMIZER_MECHANIC_POOL: string[] = [
@@ -246,6 +252,12 @@ export const RANDOMIZER_SPRITE_POOL: RandomSpritePoolEntry[] = [
   { url: resolveGithubModUrl('Superman60201/garcello', 'main', 'assets/shared/images/garcelloghosty_assets'), kind: 'sparrow', label: 'Ghost Garcello' },
   { url: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/redsky.png'), kind: 'image', label: '3D Red Sky Void' },
   { url: resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/bambi/unfair_bambi'), kind: 'sparrow', label: 'Unfair Expunged' },
+  // Carlos Sonic.exe (SoniBuild36)
+  { url: '/mods/sonibuild36/images/SonicStages/sky.png', kind: 'image', label: 'Fakehill Sky' },
+  { url: '/mods/sonibuild36/images/Javier_mundo/cielo.png', kind: 'image', label: 'Glitchill Sky' },
+  { url: '/mods/sonibuild36/images/characters/Sonic_EXE_Assets', kind: 'sparrow', label: 'Carlos Sonic.exe' },
+  { url: '/mods/sonibuild36/images/characters/javier', kind: 'sparrow', label: 'Javier.exe' },
+  { url: '/mods/sonibuild36/images/javiergrito_rebuilt', kind: 'sparrow', label: 'Javier Jumpscare' },
 ];
 
 export interface RandomizedMashupResult {

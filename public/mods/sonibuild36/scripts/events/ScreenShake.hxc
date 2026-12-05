@@ -1,0 +1,303 @@
+import flixel.FlxCamera;
+
+import funkin.play.PlayState;
+import funkin.modding.module.ScriptedModule;
+import funkin.modding.events.ScriptEvent;
+import funkin.modding.events.ScriptEvent.PauseScriptEvent;
+import funkin.modding.events.ScriptEvent.SongRetryEvent;
+
+class ScreenShakeFixes extends ScriptedModule
+{
+    var savedGameCamera:FlxCamera = null;
+    var savedHudCamera:FlxCamera = null;
+
+    var savedGameShake:Null<Float> = null;
+    var savedHudShake:Null<Float> = null;
+
+    var isShakePaused:Bool = false;
+
+    public function new()
+    {
+        super("screenShakeFixes");
+    }
+
+    function stopCameraShakes():Void
+    {
+        var game = PlayState.instance;
+
+        if (game == null)
+            return;
+
+        if (game.camGame != null)
+            game.camGame.stopShake();
+
+        if (game.camHUD != null)
+            game.camHUD.stopShake();
+
+        clearSavedShake();
+    }
+
+    function clearSavedShake():Void
+    {
+        savedGameCamera = null;
+        savedHudCamera = null;
+
+        savedGameShake = null;
+        savedHudShake = null;
+
+        isShakePaused = false;
+    }
+
+    override function onGameOver(event:ScriptEvent):Void
+    {
+        super.onGameOver(event);
+        stopCameraShakes();
+    }
+
+    override function onSongRetry(event:SongRetryEvent):Void
+    {
+        super.onSongRetry(event);
+        stopCameraShakes();
+    }
+
+    override function onPause(event:PauseScriptEvent):Void
+    {
+        super.onPause(event);
+
+        var game = PlayState.instance;
+
+        if (game == null || isShakePaused)
+            return;
+
+        savedGameCamera = game.camGame;
+        savedHudCamera = game.camHUD;
+
+        savedGameShake = null;
+        savedHudShake = null;
+
+        if (savedGameCamera != null)
+        {
+            var duration:Float = savedGameCamera._fxShakeDuration;
+
+            if (duration > 0)
+            {
+                savedGameShake = duration;
+                savedGameCamera._fxShakeDuration = 0;
+            }
+        }
+
+        if (savedHudCamera != null)
+        {
+            var duration:Float = savedHudCamera._fxShakeDuration;
+
+            if (duration > 0)
+            {
+                savedHudShake = duration;
+                savedHudCamera._fxShakeDuration = 0;
+            }
+        }
+
+        isShakePaused = true;
+    }
+
+    override function onResume(event:ScriptEvent):Void
+    {
+        super.onResume(event);
+
+        if (!isShakePaused)
+            return;
+
+        // Restore only the cameras that were originally shaking.
+        if (savedGameCamera != null && savedGameShake != null)
+        {
+            if (savedGameShake > 0)
+                savedGameCamera._fxShakeDuration = savedGameShake;
+        }
+
+        if (savedHudCamera != null && savedHudShake != null)
+        {
+            if (savedHudShake > 0)
+                savedHudCamera._fxShakeDuration = savedHudShake;
+        }
+
+        clearSavedShake();
+    }
+
+    override function onDestroy(event:ScriptEvent):Void
+    {
+        super.onDestroy(event);
+        clearSavedShake();
+    }
+}
+
+import flixel.util.FlxAxes;
+
+import funkin.Conductor;
+import funkin.play.PlayState;
+
+import funkin.data.song.SongData.SongEventData;
+import funkin.play.event.ScriptedSongEvent;
+
+class ScreenShakeEvent extends ScriptedSongEvent
+{
+    public var eventTitle:String = "Screen Shake";
+
+    public var DEFAULT_CAMGAME_INTENSITY:Float = 0.02;
+    public var DEFAULT_CAMHUD_INTENSITY:Float = 0.01;
+    public var DEFAULT_DURATION:Float = 4.0;
+
+    public function new()
+    {
+        super("screenShakeEvent");
+    }
+
+    override public function handleEvent(data:SongEventData):Void
+    {
+        if (data == null)
+            return;
+
+        var game = PlayState.instance;
+
+        if (game == null)
+            return;
+
+        if (game.currentStage == null)
+            return;
+
+        if (game.isMinimalMode)
+            return;
+
+        // Read event values, falling back to defaults.
+        var intensityGame:Null<Float> = data.getFloat("intensityCamGame");
+        var intensityHUD:Null<Float> = data.getFloat("intensityCamHUD");
+        var duration:Null<Float> = data.getFloat("duration");
+
+        var shakeGame:Float = intensityGame == null
+            ? DEFAULT_CAMGAME_INTENSITY
+            : intensityGame;
+
+        var shakeHUD:Float = intensityHUD == null
+            ? DEFAULT_CAMHUD_INTENSITY
+            : intensityHUD;
+
+        var shakeDuration:Float = duration == null
+            ? DEFAULT_DURATION
+            : duration;
+
+        // Validate duration.
+        if (Math.isNaN(shakeDuration) || shakeDuration <= 0)
+        {
+            trace("[ScreenShakeEvent] Invalid duration.");
+            return;
+        }
+
+        // Validate intensities.
+        if (Math.isNaN(shakeGame) || Math.isNaN(shakeHUD))
+        {
+            trace("[ScreenShakeEvent] Invalid shake intensity.");
+            return;
+        }
+
+        if (shakeGame < 0)
+            shakeGame = 0;
+
+        if (shakeHUD < 0)
+            shakeHUD = 0;
+
+        // Prevent extreme values from causing excessive camera movement.
+        shakeGame = Math.min(shakeGame, 1);
+        shakeHUD = Math.min(shakeHUD, 1);
+
+        if (shakeGame <= 0 && shakeHUD <= 0)
+            return;
+
+        // Validate playback rate.
+        var playbackRate:Float = game.playbackRate;
+
+        if (Math.isNaN(playbackRate) || playbackRate <= 0)
+        {
+            trace("[ScreenShakeEvent] Invalid playback rate.");
+            return;
+        }
+
+        if (Conductor.instance == null)
+            return;
+
+        var stepLength:Float = Conductor.instance.stepLengthMs;
+
+        if (Math.isNaN(stepLength) || stepLength <= 0)
+            return;
+
+        // Convert chart steps into seconds.
+        var durationSeconds:Float =
+            (stepLength * shakeDuration) / 1000;
+
+        // Account for playback speed.
+        durationSeconds /= playbackRate;
+
+        if (durationSeconds <= 0 || Math.isNaN(durationSeconds))
+            return;
+
+        // Shake the gameplay camera.
+        if (game.camGame != null && shakeGame > 0)
+        {
+            game.camGame.shake(
+                shakeGame,
+                durationSeconds,
+                null,
+                true,
+                FlxAxes.XY
+            );
+        }
+
+        // Shake the HUD camera.
+        if (game.camHUD != null && shakeHUD > 0)
+        {
+            game.camHUD.shake(
+                shakeHUD,
+                durationSeconds,
+                null,
+                true,
+                FlxAxes.XY
+            );
+        }
+    }
+
+    override public function getTitle():String
+    {
+        return eventTitle;
+    }
+
+    override function getEventSchema()
+    {
+        return [
+            {
+                name: "intensityCamGame",
+                title: "CamGame Intensity",
+                defaultValue: 0.02,
+                step: 0.001,
+                min: 0,
+                type: "float",
+                units: "x"
+            },
+            {
+                name: "intensityCamHUD",
+                title: "CamHUD Intensity",
+                defaultValue: 0.01,
+                step: 0.001,
+                min: 0,
+                type: "float",
+                units: "x"
+            },
+            {
+                name: "duration",
+                title: "Duration",
+                defaultValue: 4.0,
+                step: 0.5,
+                min: 0.5,
+                type: "float",
+                units: "steps"
+            }
+        ];
+    }
+}

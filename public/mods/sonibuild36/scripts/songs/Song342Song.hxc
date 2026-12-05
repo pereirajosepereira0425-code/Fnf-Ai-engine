@@ -1,0 +1,88 @@
+
+import funkin.modding.events.ScriptEvent;
+import funkin.play.PlayState;
+import funkin.play.song.Song;
+import funkin.modding.module.ModuleHandler;
+
+class Song342Song extends Song
+{
+    static inline var OPPONENT_SCROLL_MULTIPLIER:Float = 2.0;
+
+    public function new()
+    {
+        super("song342");
+    }
+
+    override public function onCreate(event:ScriptEvent):Void
+    {
+        super.onCreate(event);
+    }
+
+    override function onSongLoaded(event:ScriptEvent):Void
+    {
+        super.onSongLoaded(event);
+
+        var dispatcher = ModuleHandler.getModule("CharacterDispatcher");
+
+        if (dispatcher == null)
+            return;
+
+        dispatcher.requestCharacters([
+            "javier",
+            "javier2"
+        ]);
+    }
+
+    override function onCountdownStart(event:CountdownScriptEvent):Void
+    {
+        event.cancel();
+        super.onCountdownStart(event);
+
+        var ps = PlayState.instance;
+
+        if (ps == null)
+            return;
+
+        ps.isInCountdown = true;
+        ps.mayPauseGame = true;
+        ps.startSong();
+    }
+
+    /**
+     * Called when the player retries the song.
+     */
+    override public function onSongRetry(event:SongRetryEvent):Void
+    {
+        super.onSongRetry(event);
+    }
+
+    override function onStepHit(event:SongTimeScriptEvent):Void
+    {
+        super.onStepHit(event);
+
+        var dispatcher =
+            ModuleHandler.getModule("CharacterDispatcher");
+
+        var PLAYER = 0;
+        var OPPONENT = 1;
+        var ALL = -1;
+
+        var ps = PlayState.instance;
+
+        switch (event.step)
+        {
+            // Character changes.
+            case 256:
+                if (dispatcher != null)
+                {
+                    dispatcher.switchOpponent("javier");
+                }
+            
+            case 512:
+                if (dispatcher != null)
+                {
+                    dispatcher.switchOpponent("javier2");
+                }
+        }
+    }
+}

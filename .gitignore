@@ -6,3 +6,6 @@ coverage/
 *.log
 .env*
 !.env.example
+.fnf-cache/
+.playwright-cli/
+public/assets/aistudio/*.mp4

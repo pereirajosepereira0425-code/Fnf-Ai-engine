@@ -61,6 +61,7 @@ export interface LegacyFNFChartRaw {
     stage?: string;
     notes: Array<{
       mustHitSection?: boolean;
+      gfSection?: boolean;
       altAnim?: boolean;
       bpm?: number;
       changeBPM?: boolean;
@@ -229,10 +230,11 @@ export function parseLegacyFNFChart(
     }
 
     const mustHit = section.mustHitSection !== false;
+    const gfSec = Boolean(section.gfSection);
     events.push({
       t: sectionTime,
       e: 'FocusCamera',
-      v: mustHit ? 0 : 1,
+      v: gfSec ? 2 : mustHit ? 0 : 1,
     });
 
     for (let nIdx = 0; nIdx < (section.sectionNotes || []).length; nIdx++) {
@@ -250,10 +252,11 @@ export function parseLegacyFNFChart(
       const direction = (legacyDirs[localLane] ?? (localLane % 4)) as NoteDirection;
       const lane = isPlayer ? localLane : localLane + legacyKeyCount;
 
+      const autoGf = gfSec && effectiveRawLane < legacyKeyCount;
       const resolvedKind =
         isIC && icType > 0
           ? mapIndieCrossNoteType(icType)
-          : kind === 'GF Sing'
+          : kind === 'GF Sing' || (!kind && autoGf)
             ? 'gf'
             : section.altAnim || kind === 'Alt Animation'
               ? 'alt'

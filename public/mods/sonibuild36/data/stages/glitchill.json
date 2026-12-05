@@ -1,0 +1,108 @@
+{
+  "props": [
+    {
+      "danceEvery": 0,
+      "zIndex": 10,
+      "position": [-360, -200],
+      "scale": [1, 1],
+      "animType": "sparrow",
+      "name": "sky",
+      "isPixel": false,
+      "assetPath": "Javier_mundo/cielo",
+      "scroll": [0.9, 0.9],
+      "animations": []
+    },
+    {
+      "danceEvery": 0,
+      "zIndex": 20,
+      "position": [-420, -150],
+      "scale": [1.1, 1.1],
+      "animType": "sparrow",
+      "name": "piso",
+      "isPixel": false,
+      "assetPath": "Javier_mundo/piso",
+      "scroll": [1, 1],
+      "animations": []
+    },
+     {
+      "danceEvery": 0,
+      "zIndex": 10,
+      "position": [-450, -150],
+      "scale": [1.1, 1.1],
+      "animType": "sparrow",
+      "name": "plantasrojas",
+      "isPixel": false,
+      "assetPath": "Javier_mundo/plantasrojas",
+      "scroll": [1.1, 1.1],
+      "animations": []
+    },
+    {
+      "danceEvery": 0,
+      "zIndex": 30,
+      "position": [-460, -140],
+      "scale": [1, 1],
+      "animType": "sparrow",
+      "name": "colas",
+      "isPixel": false,
+      "assetPath": "Javier_mundo/colas",
+      "scroll": [1, 1],
+      "animations": []
+    },
+    {
+      "danceEvery": 0,
+      "zIndex": 31,
+      "position": [-300, -140],
+      "scale": [1, 1],
+      "animType": "sparrow",
+      "name": "nudillo",
+      "isPixel": false,
+      "assetPath": "Javier_mundo/nudillo",
+      "scroll": [1, 1],
+      "animations": []
+    },
+    {
+      "danceEvery": 0,
+      "zIndex": 30,
+      "position": [-460, -140],
+      "scale": [1, 1],
+      "animType": "sparrow",
+      "name": "cola",
+      "isPixel": false,
+      "assetPath": "Javier_mundo/cola",
+      "scroll": [1, 1],
+      "animations": []
+    },
+    {
+      "danceEvery": 0,
+      "zIndex": 30,
+      "position": [-460, -130],
+      "scale": [1, 1],
+      "animType": "sparrow",
+      "name": "huevo",
+      "isPixel": false,
+      "assetPath": "Javier_mundo/huevo",
+      "scroll": [1, 1],
+      "animations": []
+    }
+  ],
+  "cameraZoom": 0.95,
+  "version": "1.0.0",
+  "characters": {
+    "bf": {
+      "zIndex": 300,
+      "position": [930, 885],
+      "cameraOffsets": [-100, -100]
+    },
+    "dad": {
+      "zIndex": 200,
+      "position": [235, 930],
+      "cameraOffsets": [100, -40]
+    },
+    "gf": {
+      "zIndex": 100,
+      "cameraOffsets": [0, 0],
+      "position": [650, 787]
+    }
+  },
+  "name": "glitchill"
+}

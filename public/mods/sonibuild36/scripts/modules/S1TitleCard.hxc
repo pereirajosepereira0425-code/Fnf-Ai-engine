@@ -1,0 +1,99 @@
+import flixel.FlxG;
+import flixel.FlxSprite;
+import funkin.Paths;
+import funkin.play.PlayState;
+import funkin.modding.module.Module;
+
+class S1TitleCard extends Module
+{
+    var backdrop:FlxSprite;
+    var circle:FlxSprite;
+    var title:FlxSprite;
+    var act:FlxSprite;
+    var elapsedIntro:Float = 0;
+    var playing:Bool = false;
+
+    public function new() { super("S1TitleCard", 0); }
+
+    function clearCard()
+    {
+        playing = false;
+        if (backdrop != null) backdrop.visible = false;
+        if (circle != null) circle.visible = false;
+        if (title != null) title.visible = false;
+        if (act != null) act.visible = false;
+    }
+
+    function makeSprite(ps, name, width):FlxSprite
+    {
+        var s = new FlxSprite();
+        s.loadGraphic(Paths.image("s1titlecard/" + name));
+        s.setGraphicSize(Std.int(width));
+        s.updateHitbox();
+        s.scrollFactor.set(0, 0);
+        s.cameras = [ps.camCutscene];
+        ps.add(s);
+        return s;
+    }
+
+    override function onCountdownStart(event)
+    {
+        super.onCountdownStart(event);
+        var ps = PlayState.instance;
+        if (ps == null) return;
+        clearCard();
+        if (ps.currentSong == null || ps.currentSong.id != "song342") return;
+        for (s in [backdrop, circle, title, act])
+        {
+            if (s != null && ps.members.indexOf(s) != -1) { ps.remove(s, true); s.destroy(); }
+        }
+        backdrop = new FlxSprite(0, 0);
+        backdrop.makeGraphic(FlxG.width, FlxG.height, 0xFF000000);
+        backdrop.scrollFactor.set(0, 0);
+        backdrop.cameras = [ps.camCutscene];
+        ps.add(backdrop);
+        circle = makeSprite(ps, "ZoneCircle", FlxG.width * 286 / 1314);
+        title = makeSprite(ps, "Week", FlxG.width * 300 / 1314);
+        act = makeSprite(ps, "Act1", FlxG.width * 1 / 1314);
+        circle.y = FlxG.height * 222 / 682;
+        title.y = FlxG.height * 301 / 682;
+        act.y = 0;
+        circle.x = FlxG.width;
+        title.x = -title.width;
+        act.x = FlxG.width;
+        backdrop.alpha = 1;
+        elapsedIntro = 0;
+        playing = true;
+    }
+
+    override function onUpdate(event)
+    {
+        super.onUpdate(event);
+        if (!playing) return;
+        elapsedIntro += event.elapsed;
+        var t = Math.max(0, Math.min(1, (elapsedIntro - 0.20) / 0.30));
+        var a = Math.max(0, Math.min(1, (elapsedIntro - 0.35) / 0.28));
+        var u = Math.max(0, Math.min(1, (elapsedIntro - 2.35) / 0.25));
+        var f = Math.max(0, Math.min(1, (elapsedIntro - 1.73) / 0.53));
+        var cx = FlxG.width * 654 / 1314;
+        var tx = FlxG.width * 351 / 1314;
+        var ax = FlxG.width * 0.67 - act.width / 2;
+        circle.x = FlxG.width + (cx - FlxG.width)*t + (FlxG.width - cx)*u;
+        title.x = -title.width + (tx + title.width)*t - (tx + title.width)*u;
+        act.x = FlxG.width + (ax - FlxG.width)*a + (FlxG.width - ax)*u;
+        backdrop.alpha = 1 - f;
+        if (u >= 1) clearCard();
+    }
+
+    override function onSongStart(event)
+    {
+        super.onSongStart(event);
+        // Allow the title card to finish over gameplay.
+    }
+
+    override function onSongRetry(event)
+    {
+        super.onSongRetry(event);
+        clearCard();
+    }
+}

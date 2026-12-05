@@ -1,0 +1,146 @@
+{
+  "version": "1.0.0",
+  "name": "Javier",
+  "cameraZoom": 0.95,
+  "directory": "week1",
+  "props": [
+    {
+      "name": "sprite7",
+      "zIndex": 10,
+      "position": [
+        -299,
+        -143
+      ],
+      "assetPath": "Javier mundo/cielo",
+      "scale": [
+        1,
+        1
+      ],
+      "scroll": [
+        1.4,
+        1.4
+      ]
+    },
+    {
+      "name": "sprite2",
+      "zIndex": 20,
+      "position": [
+        -269,
+        -132
+      ],
+      "assetPath": "Javier mundo/plantasrojas",
+      "scale": [
+        1,
+        1
+      ],
+      "scroll": [
+        1.2,
+        1.2
+      ]
+    },
+    {
+      "name": "sprite1",
+      "zIndex": 30,
+      "position": [
+        -275,
+        -132
+      ],
+      "assetPath": "Javier mundo/piso",
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "name": "sprite6",
+      "zIndex": 40,
+      "position": [
+        -248,
+        -132
+      ],
+      "assetPath": "Javier mundo/huevo",
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "name": "sprite5",
+      "zIndex": 50,
+      "position": [
+        -266,
+        -128
+      ],
+      "assetPath": "Javier mundo/nudillo",
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "name": "sprite4",
+      "zIndex": 60,
+      "position": [
+        -246,
+        -165
+      ],
+      "assetPath": "Javier mundo/cola",
+      "scale": [
+        1,
+        1
+      ]
+    },
+    {
+      "name": "sprite3",
+      "zIndex": 70,
+      "position": [
+        -279,
+        -191
+      ],
+      "assetPath": "Javier mundo/colas",
+      "scale": [
+        1,
+        1
+      ]
+    }
+  ],
+  "characters": {
+    "bf": {
+      "zIndex": 100,
+      "position": [
+        989.5,
+        885
+      ],
+      "cameraOffsets": [
+        -200,
+        -100
+      ]
+    },
+    "dad": {
+      "zIndex": 90,
+      "position": [
+        335,
+        885
+      ],
+      "cameraOffsets": [
+        150,
+        -100
+      ]
+    },
+    "gf": {
+      "zIndex": 80,
+      "position": [
+        751.5,
+        787
+      ],
+      "cameraOffsets": [
+        0,
+        0
+      ],
+      "scroll": [
+        0.95,
+        0.95
+      ]
+    }
+  }
+}

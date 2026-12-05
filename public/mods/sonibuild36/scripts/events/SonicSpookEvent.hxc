@@ -1,0 +1,226 @@
+
+import flixel.FlxSprite;
+import flixel.graphics.frames.FlxAtlasFrames;
+
+import funkin.Paths;
+import funkin.FunkinMemory;
+import funkin.audio.FunkinSound;
+import funkin.play.PlayState;
+import funkin.play.event.ScriptedSongEvent;
+import funkin.data.event.SongEventSchema;
+import funkin.modding.events.ScriptEvent;
+import funkin.data.song.SongData.SongEventData;
+
+class SonicSpookEvent extends ScriptedSongEvent
+{
+    static final IMAGE_PATH:String = "javiergrito";
+    static final SOUND_PATH:String = "scrimer";
+
+    static final DEFAULT_SCALE:Float = 1.2;
+    static final DEFAULT_VOLUME:Float = 1.0;
+
+    public var eventTitle:String = "Sonic Spook";
+
+    var jumpscare:FlxSprite;
+    var spriteFrames:FlxAtlasFrames;
+
+    var assetsPreloaded:Bool = false;
+
+    public function new()
+    {
+        super("SonicSpook");
+    }
+
+    /**
+     * Preloads every asset required by this event.
+     * Called when the event script is constructed.
+     */
+    function preloadAssets():Void
+    {
+        if (assetsPreloaded)
+            return;
+
+        assetsPreloaded = true;
+
+        try
+        {
+            // Load the Sparrow atlas and retain its frames.
+            spriteFrames = Paths.getSparrowAtlas(IMAGE_PATH);
+        }
+        catch (e:Dynamic)
+        {
+            trace('[SonicSpook] Failed to preload image atlas: ' + e);
+            spriteFrames = null;
+        }
+
+        try
+        {
+            // Cache the sound before the event is triggered.
+            FunkinMemory.cacheSound(Paths.sound(SOUND_PATH));
+        }
+        catch (e:Dynamic)
+        {
+            trace('[SonicSpook] Failed to preload sound: ' + e);
+        }
+    }
+
+    override function onSongLoaded(event:ScriptEvent):Void
+    {
+        super.onSongLoaded(event);
+
+        preloadAssets();
+    }
+
+    
+override public function handleEvent(data:SongEventData):Void
+{
+    var ps:PlayState = PlayState.instance;
+
+    if (ps == null || data == null)
+        return;
+
+    if (spriteFrames == null)
+        preloadAssets();
+
+    if (spriteFrames == null)
+    {
+        trace('[SonicSpook] Cannot play event: atlas was not loaded.');
+        return;
+    }
+
+    var volume:Float = DEFAULT_VOLUME;
+    var scale:Float = DEFAULT_SCALE;
+
+    var volumeValue:Null<Float> = data.getFloat("volume");
+    var scaleValue:Null<Float> = data.getFloat("scale");
+
+    if (volumeValue != null)
+        volume = volumeValue;
+
+    if (scaleValue != null)
+        scale = scaleValue;
+
+    if (!Math.isFinite(volume))
+        volume = DEFAULT_VOLUME;
+
+    if (!Math.isFinite(scale))
+        scale = DEFAULT_SCALE;
+
+    volume = Math.max(0, Math.min(volume, 1));
+    scale = Math.max(0.1, Math.min(scale, 5));
+
+    if (!initializeSprite(ps))
+        return;
+
+    jumpscare.scale.set(scale, scale);
+    jumpscare.updateHitbox();
+
+    jumpscare.visible = true;
+    jumpscare.alpha = 1;
+
+    jumpscare.animation.play("boo", true);
+
+    FunkinSound.playOnce(Paths.sound(SOUND_PATH), volume);
+}
+
+    /**
+     * Creates the jumpscare sprite using the preloaded atlas.
+     */
+    function initializeSprite(ps:PlayState):Bool
+    {
+        if (ps == null || spriteFrames == null)
+            return false;
+
+        if (jumpscare != null)
+        {
+            if (jumpscare.destroyed)
+                jumpscare = null;
+            else
+                return true;
+        }
+
+        jumpscare = new FlxSprite(-200, -50);
+
+        jumpscare.frames = spriteFrames;
+        jumpscare.antialiasing = true;
+
+        jumpscare.animation.addByPrefix(
+            'boo',
+            'Screamer',
+            50,
+            false
+        );
+
+        jumpscare.animation.finishCallback = function(name:String)
+        {
+            if (jumpscare != null)
+            {
+                jumpscare.visible = false;
+                jumpscare.alpha = 0;
+            }
+        };
+
+        jumpscare.scale.set(DEFAULT_SCALE, DEFAULT_SCALE);
+        jumpscare.updateHitbox();
+
+        jumpscare.alpha = 0;
+        jumpscare.visible = false;
+
+        ps.add(jumpscare);
+
+        if (ps.camCutscene != null)
+            jumpscare.cameras = [ps.camCutscene];
+        else
+            jumpscare.cameras = [ps.camHUD];
+
+        return true;
+    }
+
+    override function onDestroy(event:ScriptEvent):Void
+    {
+        destroySprite();
+
+        spriteFrames = null;
+
+        super.onDestroy(event);
+    }
+
+    function destroySprite():Void
+    {
+        if (jumpscare == null)
+            return;
+
+        jumpscare.kill();
+        jumpscare.destroy();
+        jumpscare = null;
+    }
+
+    public override function getTitle():String
+    {
+        return eventTitle;
+    }
+
+    override function getEventSchema():Array<SongEventSchema>
+    {
+        return [
+            {
+                name: 'volume',
+                title: 'Sound Volume',
+                type: 'Float',
+                defaultValue: 1.0,
+                step: 0.05,
+                min: 0,
+                max: 1
+            },
+            {
+                name: 'scale',
+                title: 'Jumpscare Scale',
+                type: 'Float',
+                defaultValue: 1.2,
+                step: 0.1,
+                min: 0.1,
+                max: 5
+            }
+        ];
+    }
+}

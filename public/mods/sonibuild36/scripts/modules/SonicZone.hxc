@@ -1,0 +1,804 @@
+
+import flixel.FlxG;
+import flixel.FlxSprite;
+import flixel.text.FlxText;
+import flixel.text.FlxTextBorderStyle;
+import flixel.tweens.FlxEase;
+import flixel.tweens.FlxTween;
+import flixel.util.FlxColor;
+
+import funkin.Conductor;
+import funkin.Paths;
+import funkin.play.PlayState;
+import funkin.modding.module.Module;
+import funkin.modding.events.ScriptEvent;
+import funkin.modding.events.CountdownScriptEvent;
+import funkin.modding.events.SongTimeScriptEvent;
+import funkin.modding.events.StateChangeScriptEvent;
+import funkin.modding.events.ScriptEvent.SongRetryEvent;
+
+import haxe.ds.StringMap;
+import StringTools;
+
+class SonicZone extends Module
+{
+    // --------------------------------------------------
+    // MODULE CONFIGURATION
+    // --------------------------------------------------
+
+    static inline final MODULE_PRIORITY:Int = 1100;
+
+    static inline final OBJECT_ORDER:Int = 99999;
+
+    // --------------------------------------------------
+    // CURRENT STATE
+    // --------------------------------------------------
+
+    var activeGame:PlayState = null;
+    var activeSongId:String = "";
+
+    var songConfig:Dynamic = null;
+
+    var initialized:Bool = false;
+    var destroyed:Bool = false;
+
+    // --------------------------------------------------
+    // SPRITES
+    // --------------------------------------------------
+
+    var black:FlxSprite;
+    var zoneCircle:FlxSprite;
+    var weekSprite:FlxSprite;
+
+    // --------------------------------------------------
+    // TEXT
+    // --------------------------------------------------
+
+    var songNameText:FlxText;
+    var songNameShadow:FlxText;
+
+    var weekCountText:FlxText;
+    var weekCountShadow:FlxText;
+
+    // --------------------------------------------------
+    // TWEENS
+    // --------------------------------------------------
+
+    var tweens:StringMap<FlxTween> = new StringMap();
+
+    // --------------------------------------------------
+    // CONSTRUCTOR
+    // --------------------------------------------------
+
+    public function new()
+    {
+        super("SonicZone", MODULE_PRIORITY);
+    }
+
+    // --------------------------------------------------
+    // SONG CONFIGURATIONS
+    // --------------------------------------------------
+
+    /**
+     * Returns the configuration for a specific song ID.
+     *
+     * Return null for songs that should not use this module.
+     */
+    function getSongConfig(songId:String):Dynamic
+    {
+        switch (songId)
+        {
+            // ------------------------------------------
+            // SONG 342
+            // ------------------------------------------
+
+            case "song342":
+                return {
+                    enabled: true,
+
+                    // Display
+                    weekNumber: "9",
+                    songTitle: "",
+
+                    circleImage: "zonecircle",
+                    weekImage: "Week",
+
+                    titleFont: "Zone.ttf",
+                    weekFont: "HUD.ttf",
+
+                    titleSize: 70,
+                    weekCountSize: 100,
+
+                    // Circle
+                    circleStartX: 1500.0,
+                    circleEndX: 500.0,
+                    circleOutroX: 2500.0,
+                    circleScale: 0.5,
+
+                    // Song title
+                    songTextStartX: -1000.0,
+                    songTextStartY: 300.0,
+                    songTextEndRight: 820.0,
+                    songTextOutroX: -2000.0,
+
+                    // Week image
+                    weekStartX: 2300.0,
+                    weekStartY: 380.0,
+                    weekEndX: 580.0,
+                    weekOutroX: 2500.0,
+                    weekScale: 0.5,
+
+                    // Week number
+                    weekCountStartX: 2500.0,
+                    weekCountStartY: 330.0,
+                    weekCountEndX: 825.0,
+                    weekCountOutroX: 2800.0,
+
+                    // Shadow offsets
+                    shadowOffsetX: 5.0,
+                    shadowOffsetY: 5.0,
+
+                    // Animation durations
+                    introDuration: 1.0,
+                    weekDuration: 1.25,
+                    fadeDuration: 1.0,
+                    outroDuration: 1.0,
+
+                    // Beat triggers
+                    fadeBeat: 1,
+                    outroBeat: 10,
+
+                    // Colours
+                    titleColor: FlxColor.WHITE,
+                    titleShadowColor: FlxColor.BLACK,
+                    weekColor: FlxColor.YELLOW,
+                    weekShadowColor: FlxColor.BLACK,
+
+                    // Camera: "cutscene", "hud", or "game"
+                    camera: "cutscene"
+                };
+
+            default:
+                return null;
+        }
+    }
+
+    // --------------------------------------------------
+    // MODULE LIFECYCLE
+    // --------------------------------------------------
+
+    override function onCountdownStart(event:CountdownScriptEvent):Void
+    {
+        super.onCountdownStart(event);
+
+        if (destroyed)
+            return;
+
+        var game:PlayState = PlayState.instance;
+
+        if (game == null || game.currentSong == null)
+            return;
+
+        var songId:String = game.currentSong.id;
+        var config:Dynamic = getSongConfig(songId);
+
+        // Ignore songs without a configuration.
+        if (config == null || !config.enabled)
+        {
+            cleanup();
+            return;
+        }
+
+        // Detect a different gameplay state or song.
+        if (activeGame != game || activeSongId != songId)
+        {
+            cleanup();
+
+            activeGame = game;
+            activeSongId = songId;
+            songConfig = config;
+            initialized = false;
+        }
+
+        if (initialized)
+            return;
+
+        songConfig = config;
+
+        if (!createObjects(game))
+            return;
+
+        initialized = true;
+
+        playIntro();
+    }
+
+    override function onBeatHit(event:SongTimeScriptEvent):Void
+    {
+        super.onBeatHit(event);
+
+        if (!isReady())
+            return;
+
+        var conductor = Conductor.instance;
+
+        if (conductor == null)
+            return;
+
+        var beat:Int = conductor.currentBeat;
+
+        if (beat == songConfig.fadeBeat)
+            fadeBlack();
+
+        if (beat == songConfig.outroBeat)
+            playOutro();
+    }
+
+    override function onSongRetry(event:SongRetryEvent):Void
+    {
+        super.onSongRetry(event);
+
+        cleanup();
+    }
+
+    override function onStateChangeBegin(event:StateChangeScriptEvent):Void
+    {
+        super.onStateChangeBegin(event);
+
+        cleanup();
+    }
+
+    override function onDestroy(event:ScriptEvent):Void
+    {
+        destroyed = true;
+
+        cleanup();
+
+        super.onDestroy(event);
+    }
+
+    // --------------------------------------------------
+    // STATE VALIDATION
+    // --------------------------------------------------
+
+    function isReady():Bool
+    {
+        if (destroyed || !initialized)
+            return false;
+
+        if (activeGame == null || activeGame != PlayState.instance)
+            return false;
+
+        if (activeGame.currentSong == null)
+            return false;
+
+        if (activeGame.currentSong.id != activeSongId)
+            return false;
+
+        if (songConfig == null || !songConfig.enabled)
+            return false;
+
+        return true;
+    }
+
+    // --------------------------------------------------
+    // OBJECT CREATION
+    // --------------------------------------------------
+
+    function createObjects(game:PlayState):Bool
+    {
+        if (game == null || songConfig == null)
+            return false;
+
+        try
+        {
+            createBlackScreen(game);
+            createCircle(game);
+            createSongTitle(game);
+            createWeekDisplay(game);
+
+            game.refresh();
+
+            return true;
+        }
+        catch (e:Dynamic)
+        {
+            trace('[SonicZone] Failed to create intro objects: ' + e);
+
+            cleanup();
+
+            return false;
+        }
+    }
+
+    // --------------------------------------------------
+    // BLACK SCREEN
+    // --------------------------------------------------
+
+    function createBlackScreen(game:PlayState):Void
+    {
+        black = new FlxSprite();
+
+        black.makeGraphic(
+            FlxG.width,
+            FlxG.height,
+            FlxColor.BLACK
+        );
+
+        black.scrollFactor.set(0, 0);
+        black.alpha = 1;
+
+        addObject(game, black, OBJECT_ORDER - 1);
+    }
+
+    // --------------------------------------------------
+    // CIRCLE
+    // --------------------------------------------------
+
+    function createCircle(game:PlayState):Void
+    {
+        zoneCircle = new FlxSprite(
+            songConfig.circleStartX,
+            0
+        );
+
+        zoneCircle.loadGraphic(
+            Paths.image(songConfig.circleImage)
+        );
+
+        zoneCircle.antialiasing = true;
+        zoneCircle.scrollFactor.set(0, 0);
+
+        zoneCircle.scale.set(
+            songConfig.circleScale,
+            songConfig.circleScale
+        );
+
+        zoneCircle.updateHitbox();
+
+        zoneCircle.y = (FlxG.height - zoneCircle.height) * 0.5;
+
+        addObject(game, zoneCircle);
+    }
+
+    // --------------------------------------------------
+    // SONG TITLE
+    // --------------------------------------------------
+
+    function createSongTitle(game:PlayState):Void
+    {
+        var songName:String = "UNKNOWN";
+
+        if (songConfig.songTitle != null && songConfig.songTitle != "")
+        {
+            songName = Std.string(songConfig.songTitle);
+        }
+        else if (game.currentSong != null)
+        {
+            songName = game.currentSong.songName;
+        }
+
+        songName = StringTools.replace(songName, "-", " ");
+        songName = songName.toUpperCase();
+
+        songNameShadow = createText(
+            songConfig.songTextStartX - songConfig.shadowOffsetX,
+            songConfig.songTextStartY + songConfig.shadowOffsetY,
+            songName,
+            songConfig.titleSize,
+            songConfig.titleFont,
+            songConfig.titleShadowColor
+        );
+
+        songNameText = createText(
+            songConfig.songTextStartX,
+            songConfig.songTextStartY,
+            songName,
+            songConfig.titleSize,
+            songConfig.titleFont,
+            songConfig.titleColor
+        );
+
+        addObject(game, songNameShadow);
+        addObject(game, songNameText);
+    }
+
+    // --------------------------------------------------
+    // WEEK DISPLAY
+    // --------------------------------------------------
+
+    function createWeekDisplay(game:PlayState):Void
+    {
+        weekSprite = new FlxSprite(
+            songConfig.weekStartX,
+            songConfig.weekStartY
+        );
+
+        weekSprite.loadGraphic(
+            Paths.image(songConfig.weekImage)
+        );
+
+        weekSprite.antialiasing = true;
+        weekSprite.scrollFactor.set(0, 0);
+
+        weekSprite.scale.set(
+            songConfig.weekScale,
+            songConfig.weekScale
+        );
+
+        weekSprite.updateHitbox();
+
+        addObject(game, weekSprite);
+
+        weekCountShadow = createText(
+            songConfig.weekCountStartX + songConfig.shadowOffsetX,
+            songConfig.weekCountStartY + songConfig.shadowOffsetY,
+            songConfig.weekNumber,
+            songConfig.weekCountSize,
+            songConfig.weekFont,
+            songConfig.weekShadowColor
+        );
+
+        weekCountText = createText(
+            songConfig.weekCountStartX,
+            songConfig.weekCountStartY,
+            songConfig.weekNumber,
+            songConfig.weekCountSize,
+            songConfig.weekFont,
+            songConfig.weekColor
+        );
+
+        addObject(game, weekCountShadow);
+        addObject(game, weekCountText);
+    }
+
+    // --------------------------------------------------
+    // TEXT CREATION
+    // --------------------------------------------------
+
+    function createText(
+        x:Float,
+        y:Float,
+        value:String,
+        size:Int,
+        font:String,
+        textColor:FlxColor
+    ):FlxText
+    {
+        var text:FlxText = new FlxText(
+            x,
+            y,
+            0,
+            value,
+            size
+        );
+
+        text.font = Paths.font(font);
+        text.color = textColor;
+
+        text.alignment = "left";
+        text.borderStyle = FlxTextBorderStyle.NONE;
+
+        text.scrollFactor.set(0, 0);
+
+        text.updateHitbox();
+
+        return text;
+    }
+
+    // --------------------------------------------------
+    // OBJECT MANAGEMENT
+    // --------------------------------------------------
+
+    function addObject(
+        game:PlayState,
+        object:FlxSprite,
+        ?order:Int
+    ):Void
+    {
+        if (game == null || object == null)
+            return;
+
+        var selectedCamera = game.camHUD;
+
+        if (songConfig != null)
+        {
+            switch (songConfig.camera)
+            {
+                case "cutscene":
+                    if (game.camCutscene != null)
+                        selectedCamera = game.camCutscene;
+
+                case "game":
+                    selectedCamera = game.camGame;
+
+                case "hud":
+                    selectedCamera = game.camHUD;
+
+                default:
+                    selectedCamera = game.camHUD;
+            }
+        }
+
+        object.cameras = [selectedCamera];
+
+        object.zIndex = order == null
+            ? OBJECT_ORDER
+            : order;
+
+        game.add(object);
+    }
+
+    // --------------------------------------------------
+    // INTRO ANIMATION
+    // --------------------------------------------------
+
+    function playIntro():Void
+    {
+        if (!isReady())
+            return;
+
+        tweenX(
+            "ZoneCircleMove",
+            zoneCircle,
+            songConfig.circleEndX,
+            songConfig.introDuration
+        );
+
+        var songTextX:Float =
+            songConfig.songTextEndRight - songNameText.width;
+
+        tweenX(
+            "SongNameZoneMove",
+            songNameText,
+            songTextX,
+            songConfig.introDuration
+        );
+
+        tweenX(
+            "SongNameZoneShadowMove",
+            songNameShadow,
+            songTextX + songConfig.shadowOffsetX,
+            songConfig.introDuration
+        );
+
+        tweenX(
+            "WeekMove",
+            weekSprite,
+            songConfig.weekEndX,
+            songConfig.weekDuration
+        );
+
+        tweenX(
+            "WeekCountMove",
+            weekCountText,
+            songConfig.weekCountEndX,
+            songConfig.weekDuration
+        );
+
+        tweenX(
+            "WeekCountShadowMove",
+            weekCountShadow,
+            songConfig.weekCountEndX + songConfig.shadowOffsetX,
+            songConfig.weekDuration
+        );
+    }
+
+    // --------------------------------------------------
+    // BEAT ANIMATIONS
+    // --------------------------------------------------
+
+    function fadeBlack():Void
+    {
+        if (!isReady() || black == null)
+            return;
+
+        tweenAlpha(
+            "BlackFadeOut",
+            black,
+            0,
+            songConfig.fadeDuration
+        );
+    }
+
+    function playOutro():Void
+    {
+        if (!isReady())
+            return;
+
+        tweenX(
+            "ZoneCircleMoveBack",
+            zoneCircle,
+            songConfig.circleOutroX,
+            songConfig.outroDuration
+        );
+
+        tweenX(
+            "SongNameZoneMoveBack",
+            songNameText,
+            songConfig.songTextOutroX,
+            songConfig.outroDuration
+        );
+
+        tweenX(
+            "SongNameZoneShadowMoveBack",
+            songNameShadow,
+            songConfig.songTextOutroX - songConfig.shadowOffsetX,
+            songConfig.outroDuration
+        );
+
+        tweenX(
+            "WeekMoveBack",
+            weekSprite,
+            songConfig.weekOutroX,
+            songConfig.outroDuration
+        );
+
+        tweenX(
+            "WeekCountMoveBack",
+            weekCountText,
+            songConfig.weekCountOutroX,
+            songConfig.outroDuration
+        );
+
+        tweenX(
+            "WeekCountShadowMoveBack",
+            weekCountShadow,
+            songConfig.weekCountOutroX + songConfig.shadowOffsetX,
+            songConfig.outroDuration
+        );
+    }
+
+    // --------------------------------------------------
+    // TWEEN MANAGEMENT
+    // --------------------------------------------------
+
+    function tweenX(
+        tag:String,
+        object:FlxSprite,
+        targetX:Float,
+        duration:Float
+    ):Void
+    {
+        if (object == null)
+            return;
+
+        cancelTween(tag);
+
+        if (duration <= 0)
+        {
+            object.x = targetX;
+            return;
+        }
+
+        startTween(
+            tag,
+            object,
+            {x: targetX},
+            duration
+        );
+    }
+
+    function tweenAlpha(
+        tag:String,
+        object:FlxSprite,
+        targetAlpha:Float,
+        duration:Float
+    ):Void
+    {
+        if (object == null)
+            return;
+
+        cancelTween(tag);
+
+        if (duration <= 0)
+        {
+            object.alpha = targetAlpha;
+            return;
+        }
+
+        startTween(
+            tag,
+            object,
+            {alpha: targetAlpha},
+            duration
+        );
+    }
+
+    function startTween(
+        tag:String,
+        object:FlxSprite,
+        values:Dynamic,
+        duration:Float
+    ):Void
+    {
+        if (object == null || duration <= 0)
+            return;
+
+        cancelTween(tag);
+
+        var tween:FlxTween = FlxTween.tween(
+            object,
+            values,
+            duration,
+            {
+                ease: FlxEase.linear,
+                onComplete: function(_)
+                {
+                    tweens.remove(tag);
+                }
+            }
+        );
+
+        tweens.set(tag, tween);
+    }
+
+    function cancelTween(tag:String):Void
+    {
+        var tween:FlxTween = tweens.get(tag);
+
+        if (tween == null)
+            return;
+
+        tween.cancel();
+        tweens.remove(tag);
+    }
+
+    function cancelAllTweens():Void
+    {
+        for (tween in tweens)
+        {
+            if (tween != null)
+                tween.cancel();
+        }
+
+        tweens.clear();
+    }
+
+    // --------------------------------------------------
+    // CLEANUP
+    // --------------------------------------------------
+
+    function removeObject(object:FlxSprite):Void
+    {
+        if (object == null)
+            return;
+
+        if (activeGame != null)
+            activeGame.remove(object, true);
+
+        object.destroy();
+    }
+
+    function cleanup():Void
+    {
+        cancelAllTweens();
+
+        removeObject(black);
+        removeObject(zoneCircle);
+        removeObject(weekSprite);
+
+        removeObject(songNameText);
+        removeObject(songNameShadow);
+
+        removeObject(weekCountText);
+        removeObject(weekCountShadow);
+
+        black = null;
+        zoneCircle = null;
+        weekSprite = null;
+
+        songNameText = null;
+        songNameShadow = null;
+
+        weekCountText = null;
+        weekCountShadow = null;
+
+        activeGame = null;
+        activeSongId = "";
+
+        songConfig = null;
+
+        initialized = false;
+    }
+}

@@ -1,0 +1,17 @@
+{
+    "title": "SONIMODBUILD36",
+    "description": "Your mod description",
+    "contributors": [
+    {
+      "name": "JONA PRIME",
+      "role": "Your Role"
+    },
+    {
+      "name": "maybe some other name idk",
+      "role": "Role"
+    }
+  ],
+    "api_version": "0.8.6",
+    "mod_version": "1.0.0",
+    "license": "CC BY 4.0,MIT"
+}

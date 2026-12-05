@@ -84,6 +84,7 @@ function formatVariationLabel(v: string): string {
   if (v === 'pico') return '🎯 Pico Mix';
   if (v === 'erect') return '⚡ Erect';
   if (v === 'bf') return '🎤 BF Mix';
+  if (v === 'your') return '👁️ Your Mix';
   return 'Default';
 }
 
@@ -94,6 +95,7 @@ function formatFilterTabLabel(tab: string): string {
   if (tab === 'mod-indiecross') return '😈 Indie Cross';
   if (tab === 'mod-davebambi') return '🌽 Dave & Bambi';
   if (tab === 'mod-babs') return '🐴 Babs Seed';
+  if (tab === 'mod-sonic') return '🦔 Carlos Sonic.exe';
   if (tab === 'mod-whitty') return '💣 Whitty';
   if (tab === 'mod-shaggy') return '⚡ Shaggy';
   if (tab === 'mod-tricky') return '🤡 Tricky';
@@ -161,6 +163,9 @@ export function FreeplayModal({
     }
     setVariation(v);
     setDifficulty(nextDiff);
+    if (activeSong.id === 'sonibuild36' && v === 'your') {
+      onChangeKeyCount(20);
+    }
     onSelectSong(activeSong, nextDiff, v);
   };
 
@@ -212,7 +217,9 @@ export function FreeplayModal({
     }
   };
 
-  const activeModeKeys = activeSong.githubMod?.keyCountOverride || keyCount;
+  const isSoniYourMix = activeSong.id === 'sonibuild36' && variation === 'your';
+  const activeModeKeys = activeSong.githubMod?.keyCountOverride || (isSoniYourMix ? 20 : keyCount);
+  const displayKeyLabel = isSoniYourMix ? '5,484,094,245K' : `${activeModeKeys}K`;
 
   return (
     <div
@@ -400,6 +407,7 @@ export function FreeplayModal({
                     {activeSong.variations.map((v) => {
                       const active = variation === v;
                       const isPico = v === 'pico';
+                      const isYour = v === 'your';
                       return (
                         <button
                           key={v}
@@ -410,10 +418,14 @@ export function FreeplayModal({
                             active
                               ? isPico
                                 ? 'bg-[#b7d855] text-[#0b0914]'
-                                : 'bg-[#f9cf51] text-[#0b0914]'
+                                : isYour
+                                  ? 'bg-[#dc2626] text-white shadow-[0_0_12px_rgba(220,38,38,0.5)]'
+                                  : 'bg-[#f9cf51] text-[#0b0914]'
                               : isPico
                                 ? 'bg-[#1e2816] text-[#b7d855] border border-[#b7d855]/30 hover:bg-[#27361d]'
-                                : 'bg-[#1e1830] text-slate-300 hover:bg-[#2a2242]'
+                                : isYour
+                                  ? 'bg-[#2a0c12] text-[#fca5a5] border border-[#dc2626]/40 hover:bg-[#3b111a]'
+                                  : 'bg-[#1e1830] text-slate-300 hover:bg-[#2a2242]'
                           }`}
                         >
                           {formatVariationLabel(v)}
@@ -430,7 +442,7 @@ export function FreeplayModal({
                     🎹 Key Mode (1K – 20K Mania)
                   </label>
                   <span className="font-mono-num font-extrabold text-[#c24b99]">
-                    {activeModeKeys}K
+                    {displayKeyLabel}
                   </span>
                 </div>
                 <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
@@ -491,7 +503,7 @@ export function FreeplayModal({
                 <Play className="w-5 h-5 fill-current" />
                 <span>
                   Play {activeSong.name} ({formatDiffLabel(difficulty)}
-                  {variation !== 'default' ? ` · ${variation.toUpperCase()}` : ''} · {activeModeKeys}K)
+                  {variation !== 'default' ? ` · ${variation.toUpperCase()}` : ''} · {displayKeyLabel})
                 </span>
               </button>
             </div>

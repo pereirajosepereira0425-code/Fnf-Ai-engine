@@ -1,0 +1,54 @@
+import flixel.FlxG;
+import flixel.FlxSprite;
+import funkin.Paths;
+import funkin.play.PlayState;
+import funkin.play.event.ScriptedSongEvent;
+
+/**
+ * Full-screen animated jumpscare.
+ *
+ * Event ID in the Chart Editor: Jumpscare
+ * Required atlas:
+ *   images/javiergrito_rebuilt.png
+ *   images/javiergrito_rebuilt.xml
+ */
+class JumpscareEvent extends ScriptedSongEvent
+{
+    public function new()
+    {
+        super('Jumpscare');
+    }
+
+    override public function handleEvent(data):Void
+    {
+        var ps = PlayState.instance;
+        if (ps == null) return;
+
+        var scare:FlxSprite = new FlxSprite(0, 0);
+
+        // Loads the Sparrow XML atlas beside the PNG in images/.
+        scare.frames = Paths.getSparrowAtlas('javiergrito_rebuilt');
+
+        // The XML names the frames Screamer0000, Screamer0001, etc.
+        scare.animation.addByPrefix('scare', 'Screamer', 50, false);
+        // Do not remove/destroy the sprite from inside the animation
+        // finish callback: Flixel may still be iterating its animation/group.
+        // Hiding it here avoids a null-reference during the final update.
+        scare.animation.finishCallback = function(animName:String):Void
+        {
+            scare.visible = false;
+            scare.active = false;
+        };
+
+        // Display above gameplay and HUD, filling the screen.
+        scare.scrollFactor.set(0, 0);
+        scare.cameras = [ps.camCutscene];
+        scare.setGraphicSize(FlxG.width, FlxG.height);
+        scare.updateHitbox();
+        scare.screenCenter();
+        scare.antialiasing = true;
+
+        ps.add(scare);
+        scare.animation.play('scare', true);
+    }
+}

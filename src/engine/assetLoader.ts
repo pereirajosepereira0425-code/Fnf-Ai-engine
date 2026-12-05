@@ -7,6 +7,7 @@ import {
   type VSliceMetadataRaw,
 } from './chartParser';
 import { parsePackerTxt, parseSparrowXml } from './sparrowParser';
+import { generateSoniYourMixNotes } from './inputUtils';
 import type {
   CharacterConfig,
   DifficultyId,
@@ -30,9 +31,10 @@ export interface SparrowAtlasAsset extends SparrowAtlasSlice {
 export interface LoadedCharacter {
   id: string;
   config: CharacterConfig;
-  type: 'animateatlas' | 'sparrow';
+  type: 'animateatlas' | 'sparrow' | 'image';
   animateAtlas?: AnimateAtlasAsset;
   sparrowAtlas?: SparrowAtlasAsset;
+  staticImage?: HTMLImageElement;
   deathAnimateAtlas?: AnimateAtlasAsset;
   abotAtlas?: AnimateAtlasAsset;
 }
@@ -48,6 +50,7 @@ export interface LoadedStage {
   extraAtlases?: Map<string, SparrowAtlasAsset>;
   extraImages?: Map<string, HTMLImageElement>;
   extraAnimateProps?: Map<string, AnimateAtlasAsset>;
+  extraStages?: Map<string, LoadedStage>;
 }
 
 export interface RandomSpriteResource {
@@ -67,6 +70,7 @@ export function resolveFnfUrl(relPath: string): string {
     relPath.startsWith('/api/') ||
     relPath.startsWith('/mods/') ||
     relPath.startsWith('/fnf/') ||
+    relPath.startsWith('/assets/') ||
     relPath.startsWith('http://') ||
     relPath.startsWith('https://')
   ) {
@@ -109,6 +113,8 @@ export function resolveIconId(characterId: string): string {
   if (id.includes('dave')) return 'dave';
   if (id.includes('babs')) return 'babs';
   if (id.includes('bloom')) return 'bloom';
+  if (id === 'sonic-exe' || id === 'javier' || id === 'javier_quieto' || id === 'carlos') return 'carlos';
+  if (id === 'yourmix-opp' || id === 'yourmix') return 'yourmix';
   return id || 'dad';
 }
 
@@ -133,6 +139,7 @@ export function loadImage(relPath: string): Promise<HTMLImageElement | null> {
         relPath.startsWith('/api/') ||
         relPath.startsWith('/mods/') ||
         relPath.startsWith('/fnf/') ||
+        relPath.startsWith('/assets/') ||
         relPath.startsWith('http')
       ) {
         imageCache.delete(relPath);
@@ -161,6 +168,7 @@ async function fetchTextWithFallback(relPath: string): Promise<string | null> {
       !relPath.startsWith('/api/') &&
       !relPath.startsWith('/mods/') &&
       !relPath.startsWith('/fnf/') &&
+      !relPath.startsWith('/assets/') &&
       !relPath.startsWith('http')
     ) {
       const staticRes = await fetch(`/fnf/${relPath.replace(/^\/+/, '')}`);
@@ -325,6 +333,9 @@ export async function loadGameplayIcon(
   iconConfig?: ModIconConfig,
   fallbackId?: string
 ): Promise<HTMLImageElement | HTMLCanvasElement | null> {
+  if (characterId === 'yourmix-opp') {
+    return loadImage('/assets/aistudio/20261203_132549_a7a4a9b8.png');
+  }
   if (iconConfig) {
     if (iconConfig.type === 'url' && iconConfig.url) {
       const img = await loadImage(iconConfig.url);
@@ -371,6 +382,13 @@ export async function loadGameplayIcon(
   }
 
   const iconId = resolveIconId(characterId);
+  if (iconId === 'yourmix' || characterId === 'yourmix-opp') {
+    return loadImage('/assets/aistudio/20261203_132549_a7a4a9b8.png');
+  }
+  if (iconId === 'carlos' || fallbackId === 'carlos') {
+    const carlosIcon = await loadImage('/mods/sonibuild36/images/icons/icon-carlos.png');
+    if (carlosIcon) return carlosIcon;
+  }
   const direct = await loadImage(`preload/images/icons/icon-${iconId}.png`);
   if (direct) return direct;
   if (fallbackId && fallbackId !== iconId && fallbackId !== characterId) {
@@ -385,6 +403,7 @@ function resolveCharacterAssetPath(assetPath: string): string {
   if (
     assetPath.startsWith('/api/') ||
     assetPath.startsWith('/mods/') ||
+    assetPath.startsWith('/assets/') ||
     assetPath.startsWith('http')
   ) {
     return assetPath;
@@ -589,6 +608,24 @@ const MOD_SPARROW_CHARACTERS: Record<string, CharacterConfig> = {
       { name: 'attack', prefix: '0BF attack instance ', frameRate: 24, looped: false },
       { name: 'dodge', prefix: 'boyfriend dodge instance ', frameRate: 24, looped: false },
       { name: 'hit', prefix: 'BF hit instance ', frameRate: 24, looped: false },
+    ],
+  },
+  'bf-yourmix': {
+    name: 'Boyfriend (Your Mix · Scared & Fighting)',
+    renderType: 'sparrow',
+    assetPath: resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/shared/images/characters/BoyFriend_3rdPhase'),
+    flipX: true,
+    scale: 1,
+    animations: [
+      { name: 'idle', prefix: 'BF idle dance copy 2 instance ', frameRate: 24, looped: false },
+      { name: 'scared', prefix: 'Ouch instance ', frameRate: 24, looped: true },
+      { name: 'singLEFT', prefix: 'BF NOTE LEFT copy 2 instance ', frameRate: 24, looped: false },
+      { name: 'singDOWN', prefix: 'BF NOTE DOWN copy 2 instance ', frameRate: 24, looped: false },
+      { name: 'singUP', prefix: 'BF NOTE UP copy 2 instance ', frameRate: 24, looped: false },
+      { name: 'singRIGHT', prefix: 'BF NOTE RIGHT copy 2 instance ', frameRate: 24, looped: false },
+      { name: 'attack', prefix: 'Attack instance ', frameRate: 24, looped: false },
+      { name: 'dodge', prefix: 'Dodge instance ', frameRate: 24, looped: false },
+      { name: 'hit', prefix: 'Ouch instance ', frameRate: 24, looped: false },
     ],
   },
   sans: {
@@ -870,6 +907,24 @@ async function loadPsychJsonCharacter(
 
 export async function loadCharacter(characterId: string): Promise<LoadedCharacter | null> {
   if (!characterId || characterId === 'none') return null;
+  if (characterId === 'yourmix-opp') {
+    const staticImage = await loadImage('/assets/aistudio/20261203_132549_a7a4a9b8.png');
+    if (staticImage) {
+      return {
+        id: 'yourmix-opp',
+        config: {
+          name: 'Your Mix Entity',
+          renderType: 'image',
+          assetPath: '/assets/aistudio/20261203_132549_a7a4a9b8.png',
+          flipX: false,
+          scale: 0.56,
+          animations: [],
+        },
+        type: 'image',
+        staticImage,
+      };
+    }
+  }
   let config: CharacterConfig | null = MOD_SPARROW_CHARACTERS[characterId] || null;
 
   if (
@@ -893,6 +948,29 @@ export async function loadCharacter(characterId: string): Promise<LoadedCharacte
       `/mods/babs-sneed/The Real Babs Seed Song/characters/${characterId}.json`,
       '/mods/babs-sneed/The Real Babs Seed Song/images/characters/'
     );
+  }
+
+  // SoniBuild36 local bundled V-Slice characters (Carlos Sonic.exe mod)
+  if (
+    !config &&
+    (characterId === 'sonic-exe' ||
+      characterId === 'javier' ||
+      characterId === 'javier_quieto' ||
+      characterId === 'gfjav')
+  ) {
+    config = await loadJson<CharacterConfig>(`/mods/sonibuild36/data/characters/${characterId}.json`);
+    if (
+      config &&
+      config.assetPath &&
+      !config.assetPath.startsWith('shared:') &&
+      !config.assetPath.startsWith('preload:') &&
+      !config.assetPath.startsWith('/')
+    ) {
+      config = {
+        ...config,
+        assetPath: `/mods/sonibuild36/images/${config.assetPath.replace(/^\/+/, '')}`,
+      };
+    }
   }
 
   if (!config) {
@@ -1465,10 +1543,58 @@ const MOD_STAGE_CONFIGS: Record<string, StageConfig> = {
   },
 };
 
+export const YOUR_MIX_BG_URLS: string[] = [
+  'week1/images/stageback.png',
+  'week3/images/philly/sky.png',
+  'week4/images/limo/limoSunset.png',
+  'week5/images/christmas/bgWalls.png',
+  'week5/images/christmas/evilBG.png',
+  'week6/images/weeb/weebSky.png',
+  'week6/images/weeb/evil/weebSchool.png',
+  'week7/images/tankSky.png',
+  'sserafim/images/floor.png',
+  '/mods/babs-sneed/The Real Babs Seed Song/images/sky.png',
+  '/mods/babs-sneed/The Real Babs Seed Song/images/house.png',
+  resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/cup/images/BG-00.png'),
+  resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/sans/images/hall.png'),
+  resolveGithubModUrl('brightfyregit/Indie-Cross-Public', 'master', 'assets/bendy/images/BACKBACKgROUND.png'),
+  resolveGithubModUrl('FirePlayz132/FnfVsWhittyV2', 'main', 'assets/bonusWeek/images/whittyBack.png'),
+  resolveGithubModUrl('SubtleXP/FNF-VS-Shaggy', 'main', 'assets/shared/images/OBG/sky.png'),
+  resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/redsky.png'),
+];
+
+export function applySoniYourMixToChart(parsed: ParsedChart): ParsedChart {
+  return {
+    ...parsed,
+    variation: 'your',
+    yourMixMode: true,
+    stageId: 'glitchill',
+    opponentId: 'yourmix-opp',
+    girlfriendId: 'none',
+    playerId: 'bf-yourmix',
+    keyCount: 20,
+    bpm: 200,
+    scrollSpeed: 999999,
+    opponentColor: '#991b1b',
+    playerColor: '#dc2626',
+    displayKeysCount: '5,484,094,245',
+    displayBpm: '5,484,094,245',
+    displayScrollSpeed: '999999999999999999...',
+    displayNotesCount: '700,000,000,000,000',
+    notes: generateSoniYourMixNotes(parsed.notes, parsed.durationMs, 20),
+    events: parsed.events.filter(
+      (ev) => ev.e !== 'CharacterChange+' && ev.e !== 'ChangeStage' && ev.e !== 'ScrollSpeed'
+    ),
+  };
+}
+
 export async function loadStage(stageId: string): Promise<LoadedStage> {
+  const isSoniBuildStage = stageId === 'fakehill' || stageId === 'glitchill';
   const config =
     MOD_STAGE_CONFIGS[stageId] ||
-    (await loadJson<StageConfig>(`preload/data/stages/${stageId}.json`)) ||
+    (isSoniBuildStage
+      ? await loadJson<StageConfig>(`/mods/sonibuild36/data/stages/${stageId}.json`)
+      : await loadJson<StageConfig>(`preload/data/stages/${stageId}.json`)) ||
     (await loadJson<StageConfig>('preload/data/stages/mainStage.json'))!;
 
   const images = new Map<string, HTMLImageElement>();
@@ -1484,12 +1610,15 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
       const isDirect =
         prop.assetPath.startsWith('/api/') ||
         prop.assetPath.startsWith('/mods/') ||
+        prop.assetPath.startsWith('/assets/') ||
         prop.assetPath.startsWith('http');
       const basePath = isDirect
         ? prop.assetPath
-        : dir === 'week1' || dir === 'shared'
-          ? `shared/images/${prop.assetPath}`
-          : `${dir}/images/${prop.assetPath}`;
+        : isSoniBuildStage
+          ? `/mods/sonibuild36/images/${prop.assetPath.replace(/^\/+/, '')}`
+          : dir === 'week1' || dir === 'shared'
+            ? `shared/images/${prop.assetPath}`
+            : `${dir}/images/${prop.assetPath}`;
 
       if (prop.animType === 'animateatlas') {
         const atlas = await loadAnimateAtlas(basePath);
@@ -1645,6 +1774,27 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
     if (stairsImg) extraImages.set('stairs', stairsImg);
   }
 
+  const extraStages = new Map<string, LoadedStage>();
+  if (stageId === 'fakehill') {
+    const [javQuieto, javChar, glitchStage, screamerAtlas, cardZone, cardWeek, cardAct1] =
+      await Promise.all([
+        loadCharacter('javier_quieto'),
+        loadCharacter('javier'),
+        loadStage('glitchill'),
+        loadSparrowAtlas('/mods/sonibuild36/images/javiergrito_rebuilt'),
+        loadImage('/mods/sonibuild36/images/s1titlecard/ZoneCircle.png'),
+        loadImage('/mods/sonibuild36/images/s1titlecard/Week.png'),
+        loadImage('/mods/sonibuild36/images/s1titlecard/Act1.png'),
+      ]);
+    if (javQuieto) extraChars.set('javier_quieto', javQuieto);
+    if (javChar) extraChars.set('javier', javChar);
+    if (glitchStage) extraStages.set('glitchill', glitchStage);
+    if (screamerAtlas) extraAtlases.set('javiergrito', screamerAtlas);
+    if (cardZone) extraImages.set('s1ZoneCircle', cardZone);
+    if (cardWeek) extraImages.set('s1Week', cardWeek);
+    if (cardAct1) extraImages.set('s1Act1', cardAct1);
+  }
+
   return {
     id: stageId,
     config,
@@ -1656,6 +1806,7 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
     extraAtlases,
     extraImages,
     extraAnimateProps,
+    extraStages,
   };
 }
 
@@ -1665,9 +1816,36 @@ export async function loadSongData(
   variation = 'default',
   catalogEntry?: SongCatalogEntry
 ): Promise<ParsedChart> {
-  // Handle Local Bundled Mods (e.g. Babs Sneed)
+  // Handle Local Bundled Mods (e.g. Babs Sneed legacy & SoniBuild36 V-Slice)
   if (catalogEntry?.localMod) {
     const lm = catalogEntry.localMod;
+    if (lm.format === 'vslice' && lm.metadataPath) {
+      const [meta, chart] = await Promise.all([
+        loadJson<VSliceMetadataRaw>(`${lm.baseUrl}/${lm.metadataPath}`),
+        loadJson<VSliceChartRaw>(`${lm.baseUrl}/${lm.chartPath}`),
+      ]);
+      if (!meta || !chart) {
+        throw new Error(`Could not load local V-Slice mod chart for "${catalogEntry.name}"`);
+      }
+      const parsed = parseVSliceChart(catalogEntry.id, meta, chart, difficulty, variation);
+      parsed.songName = catalogEntry.name;
+      parsed.artist = catalogEntry.artist;
+      if (lm.opponentIdOverride) parsed.opponentId = lm.opponentIdOverride;
+      if (lm.playerIdOverride) parsed.playerId = lm.playerIdOverride;
+      if (lm.girlfriendIdOverride) parsed.girlfriendId = lm.girlfriendIdOverride;
+      parsed.stageId = lm.stageIdOverride || catalogEntry.stageId || parsed.stageId;
+      parsed.instUrl = `${lm.baseUrl}/${lm.instPath}`;
+      if (lm.voicesPath) {
+        parsed.playerVocalsUrl = `${lm.baseUrl}/${lm.voicesPath}`;
+      }
+      parsed.opponentColor = catalogEntry.opponentColor;
+      parsed.playerColor = catalogEntry.playerColor;
+      if (catalogEntry.id === 'sonibuild36' && variation === 'your') {
+        return applySoniYourMixToChart(parsed);
+      }
+      return parsed;
+    }
+
     const raw = await loadJson<LegacyFNFChartRaw>(`${lm.baseUrl}/${lm.chartPath}`);
     if (!raw || !raw.song) {
       throw new Error(`Could not load local mod chart for "${catalogEntry.name}"`);

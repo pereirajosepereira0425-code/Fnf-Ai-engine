@@ -1,0 +1,39 @@
+import funkin.play.PlayState;
+import funkin.play.event.ScriptedSongEvent;
+
+/**
+ * Hides or restores the health bar and its two health icons.
+ *
+ * Event ID in the Chart Editor: HealthBarInvisible
+ * Place the event once to hide the HUD health bar, and place it again to restore it.
+ */
+class HealthBarInvisibleEvent extends ScriptedSongEvent
+{
+
+
+    public function new()
+    {
+        super('HealthBarInvisible');
+    }
+
+    override public function handleEvent(data):Void
+    {
+        var ps = PlayState.instance;
+        if (ps == null) return;
+
+        // Toggle visibility each time this event is triggered.
+        var isHidden = ps.healthBar != null && ps.healthBar.visible;
+
+        if (ps.healthBar != null)
+            ps.healthBar.visible = !isHidden;
+
+        if (ps.healthBarBG != null)
+            ps.healthBarBG.visible = !isHidden;
+
+        if (ps.iconP1 != null)
+            ps.iconP1.visible = !isHidden;
+
+        if (ps.iconP2 != null)
+            ps.iconP2.visible = !isHidden;
+    }
+}

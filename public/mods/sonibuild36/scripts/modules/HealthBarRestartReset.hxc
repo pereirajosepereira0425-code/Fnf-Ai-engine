@@ -1,0 +1,21 @@
+import funkin.modding.module.Module;
+import funkin.play.PlayState;
+
+class HealthBarRestartReset extends Module
+{
+    public function new()
+    {
+        super("HealthBarRestartReset", 0);
+    }
+
+    override function onSongRetry(event)
+    {
+        super.onSongRetry(event);
+        var ps = PlayState.instance;
+        if (ps == null) return;
+        if (ps.healthBar != null) ps.healthBar.visible = true;
+        if (ps.healthBarBG != null) ps.healthBarBG.visible = true;
+        if (ps.iconP1 != null) ps.iconP1.visible = true;
+        if (ps.iconP2 != null) ps.iconP2.visible = true;
+    }
+}

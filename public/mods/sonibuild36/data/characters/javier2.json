@@ -1,0 +1,76 @@
+{
+  "version": "1.0.0",
+  "name": "Javier2",
+  "renderType": "sparrow",
+  "assetPath": "characters/javier",
+  "scale": 1,
+  "isPixel": false,
+  "healthIcon": {
+    "id": "carlos",
+    "isPixel": false
+  },
+  "offsets": [
+    0,
+    0
+  ],
+  "cameraOffsets": [
+    29,
+    43
+  ],
+  "singTime": 4.4,
+  "danceEvery": 2,
+  "flipX": false,
+  "startingAnimation": "idle",
+  "animations": [
+    {
+      "name": "singLEFT",
+      "prefix": "left",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        11,
+        -13
+      ]
+    },
+    {
+      "name": "singDOWN",
+      "prefix": "down",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        11,
+        -13
+      ]
+    },
+    {
+      "name": "singUP",
+      "prefix": "up",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        11,
+        -13
+      ]
+    },
+    {
+      "name": "singRIGHT",
+      "prefix": "right",
+      "frameRate": 24,
+      "looped": false,
+      "offsets": [
+        11,
+        -13
+      ]
+    },
+    {
+      "name": "idle",
+      "prefix": "Idle",
+      "frameRate": 10,
+      "looped": true,
+      "offsets": [
+        11,
+        -13
+      ]
+    }
+  ]
+}

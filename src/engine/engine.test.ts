@@ -15,13 +15,16 @@ import {
 } from './chartParser';
 import { getFramesByPrefix, parsePackerTxt, parseSparrowXml } from './sparrowParser';
 import {
+  boostYourMixWithVocalPcm,
   buildMultiKeyDirections,
   canTriggerCupAttack,
   clampKeyCount,
   computeCameraFocusTarget,
   computeEffectiveSongTimeMs,
   computeParallaxScreenCoord,
+  computeRenderCooldownMs,
   computeSeamlessHallwayScroll,
+  computeStrumlineScrollSpeed,
   evaluateSansBoneDodgeResult,
   expandNotesToKeyCount,
   getContainedRect,
@@ -39,7 +42,7 @@ import {
   shouldDrawShaggySoloLegs,
   shouldFlipCharacter,
 } from './inputUtils';
-import { resolveEffectiveVariation, resolveIconId } from './assetLoader';
+import { applySoniYourMixToChart, resolveEffectiveVariation, resolveIconId } from './assetLoader';
 import {
   buildAllWeekVocalPool,
   createSeededRng,
@@ -637,3 +640,159 @@ test('Botplay counters all Cuphead attacks without cooldown spam, supports 1K-20
   });
   assert.equal(modResolved.opponentVocalsUrl, undefined);
 });
+
+test('SoniBuild36 V-Slice mod catalog, chart events, character/stage assets, and Spaghetti/headless fixes', () => {
+  const soniEntry = SONGS_CATALOG.find((s) => s.id === 'sonibuild36');
+  assert.ok(soniEntry, 'sonibuild36 catalog entry exists');
+  assert.equal(soniEntry.weekId, 'mod-sonic');
+  assert.equal(soniEntry.stageId, 'fakehill');
+  assert.equal(soniEntry.opponentId, 'sonic-exe');
+  assert.equal(soniEntry.localMod?.format, 'vslice');
+  assert.equal(resolveIconId('sonic-exe'), 'carlos');
+  assert.equal(resolveIconId('javier_quieto'), 'carlos');
+  assert.equal(resolveIconId('javier'), 'carlos');
+
+  assert.ok(RANDOMIZER_STAGE_POOL.includes('fakehill'));
+  assert.ok(RANDOMIZER_STAGE_POOL.includes('glitchill'));
+
+  const baseDir = path.resolve(process.cwd(), 'public/mods/sonibuild36');
+  const meta = JSON.parse(
+    fs.readFileSync(path.join(baseDir, 'data/songs/song342/song342-metadata.json'), 'utf8')
+  );
+  const rawChart = JSON.parse(
+    fs.readFileSync(path.join(baseDir, 'data/songs/song342/song342-chart.json'), 'utf8')
+  );
+  const parsed = parseVSliceChart('sonibuild36', meta, rawChart, 'hard', 'default');
+  assert.equal(parsed.bpm, 200);
+  assert.equal(parsed.stageId, 'fakehill');
+  assert.equal(parsed.opponentId, 'sonic-exe');
+  assert.equal(parsed.girlfriendId, 'gfjav');
+  assert.ok(parsed.notes.length > 500);
+  assert.ok(parsed.events.some((e) => e.e === 'CharacterChange+' && (e.v as { newchar?: string })?.newchar === 'javier_quieto'));
+  assert.ok(parsed.events.some((e) => e.e === 'ChangeStage' && (e.v as { stageid?: string })?.stageid === 'glitchill'));
+  assert.ok(parsed.events.some((e) => e.e === 'Jumpscare'));
+
+  for (const rel of [
+    'data/stages/fakehill.json',
+    'data/stages/glitchill.json',
+    'data/characters/sonic-exe.json',
+    'data/characters/javier_quieto.json',
+    'data/characters/javier.json',
+    'data/characters/gfjav.json',
+    'images/javiergrito_rebuilt.png',
+    'images/javiergrito_rebuilt.xml',
+    'images/icons/icon-carlos.png',
+    'images/s1titlecard/ZoneCircle.png',
+    'images/s1titlecard/Week.png',
+    'sounds/scrimer.ogg',
+  ]) {
+    assert.ok(fs.existsSync(path.join(baseDir, rel)), `Missing mod asset: ${rel}`);
+  }
+
+  // Updated Spaghetti camera framing & headless cooldown logic
+  const camSserafim = computeCameraFocusTarget({
+    target: 'mid',
+    stageId: 'sserafim',
+    stageZoom: 0.5,
+    bfPos: [1530, 970],
+    dadPos: [70, 470],
+    gfPos: [938.5, 392],
+  });
+  assert.deepEqual(camSserafim, { x: 460, y: 290 });
+  assert.equal(computeRenderCooldownMs(8, true), 90);
+  assert.equal(computeRenderCooldownMs(200, true), 260);
+  assert.equal(computeRenderCooldownMs(6, false), 0);
+  assert.equal(computeRenderCooldownMs(20, false), 28);
+});
+
+test('Babs Seed gfSection routing, SoniBuild36 ScrollSpeed, and exclusive Your Mix config', () => {
+  // 1. ScrollSpeed relative vs absolute math
+  assert.equal(computeStrumlineScrollSpeed(3.2, 2, false), 6.4);
+  assert.equal(computeStrumlineScrollSpeed(3.2, 4.5, true), 4.5);
+
+  // 2. Babs Seed gfSection FocusCamera & GF-only note assignment
+  const gfSecChart = parseLegacyFNFChart({
+    song: {
+      song: 'Babs GF Section Test',
+      bpm: 160,
+      notes: [
+        {
+          mustHitSection: false,
+          gfSection: true,
+          sectionNotes: [
+            [1000, 1, 0], // section owner note -> gf
+            [1250, 5, 0], // player note -> remains player
+          ],
+        },
+      ],
+    },
+  });
+  assert.equal(gfSecChart.events[0].v, 2);
+  assert.equal(gfSecChart.notes[0].isPlayer, false);
+  assert.equal(gfSecChart.notes[0].kind, 'gf');
+  assert.equal(gfSecChart.notes[1].isPlayer, true);
+  assert.equal(gfSecChart.notes[1].kind, undefined);
+
+  // Verify real Babs Seed chart produces Scootaloo GF focus sections
+  const babsPath = path.resolve(
+    process.cwd(),
+    'public/mods/babs-sneed/The Real Babs Seed Song/data/the-real-babs-seed-song/the-real-babs-seed-song.json'
+  );
+  const babsRaw = JSON.parse(fs.readFileSync(babsPath, 'utf8'));
+  const babsParsed = parseLegacyFNFChart(babsRaw, 'hard');
+  assert.ok(babsParsed.events.some((e) => e.e === 'FocusCamera' && e.v === 2));
+  assert.ok(babsParsed.notes.some((n) => n.kind === 'gf' && !n.isPlayer));
+
+  // 3. 'your' variation exists ONLY on sonibuild36
+  const songsWithYour = SONGS_CATALOG.filter((s) => s.variations.includes('your'));
+  assert.deepEqual(
+    songsWithYour.map((s) => s.id),
+    ['sonibuild36']
+  );
+
+  const soniBase = path.resolve(process.cwd(), 'public/mods/sonibuild36');
+  const soniMeta = JSON.parse(
+    fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-metadata.json'), 'utf8')
+  );
+  const soniChart = JSON.parse(
+    fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-chart.json'), 'utf8')
+  );
+  const soniYour = applySoniYourMixToChart(
+    parseVSliceChart('sonibuild36', soniMeta, soniChart, 'hard', 'your')
+  );
+  assert.equal(soniYour.yourMixMode, true);
+  assert.equal(soniYour.opponentId, 'yourmix-opp');
+  assert.equal(soniYour.girlfriendId, 'none');
+  assert.equal(soniYour.playerId, 'bf-yourmix');
+  assert.equal(soniYour.keyCount, 20);
+  assert.equal(soniYour.scrollSpeed, 999999);
+  assert.equal(resolveIconId(soniYour.opponentId), 'yourmix');
+  assert.equal(soniYour.displayKeysCount, '5,484,094,245');
+  assert.equal(soniYour.displayBpm, '5,484,094,245');
+  assert.equal(soniYour.displayNotesCount, '700,000,000,000,000');
+  assert.ok(soniYour.displayScrollSpeed?.startsWith('999'));
+  // Heavily overcharted across 20 keys while strictly synced to real BF (>=9600ms) and Javier (>=19200ms) vocals
+  assert.ok(soniYour.notes.length > 5000 && soniYour.notes.length <= 16500);
+  assert.equal(soniYour.notes.some((n) => n.timeMs < 9600), false);
+  assert.equal(soniYour.notes.some((n) => !n.isPlayer && n.timeMs < 19200), false);
+  assert.ok(soniYour.notes.some((n) => n.isPlayer && n.lane >= 10 && n.lane < 20));
+  assert.ok(soniYour.notes.some((n) => !n.isPlayer && n.lane >= 20 && n.lane < 40));
+  assert.ok(soniYour.notes.some((n) => n.kind === 'hurt' && n.isPlayer));
+
+  // PCM vocal envelope helper adds chords ONLY where genuine vocal waveform RMS is energetic
+  const silentBuf = new Float32Array(44100 * 12);
+  const noBoost = boostYourMixWithVocalPcm(soniYour.notes.slice(0, 50), silentBuf, 44100, 20);
+  assert.equal(noBoost.length, 50);
+  const activeBuf = new Float32Array(44100 * 12);
+  for (let i = Math.floor(44100 * 9.5); i < Math.floor(44100 * 9.8); i++) {
+    activeBuf[i] = 0.45 * Math.sin(i * 0.25);
+  }
+  const boosted = boostYourMixWithVocalPcm(soniYour.notes.slice(0, 50), activeBuf, 44100, 20);
+  assert.ok(boosted.length > 50);
+  assert.ok(
+    fs.existsSync(path.resolve(process.cwd(), 'public/assets/aistudio/20261203_132549_a7a4a9b8.png')),
+    'Uploaded Your Mix opponent PNG exists'
+  );
+});
+
+

@@ -1,4 +1,4 @@
-import { drawAnimateAtlasFrame, type AnimateAtlasAsset } from './animateAtlas';
+import { drawAnimateAtlasFrame, type AnimateAtlasAsset, type AnimateMouthOverlay } from './animateAtlas';
 import {
   loadCharacter,
   loadExtraKeysNotesAtlas,
@@ -9,6 +9,7 @@ import {
   loadStage,
   resolveFnfUrl,
   resolveGithubModUrl,
+  YOUR_MIX_BG_URLS,
   type LoadedCharacter,
   type LoadedStage,
   type RandomSpriteResource,
@@ -25,12 +26,15 @@ import {
   SAFE_ZONE_OFFSET_MS,
 } from './conductor';
 import {
+  boostYourMixWithVocalPcm,
   buildKeyCodeMap,
   buildMultiKeyDirections,
   canTriggerCupAttack,
   computeCameraFocusTarget,
   computeParallaxScreenCoord,
+  computeRenderCooldownMs,
   computeSeamlessHallwayScroll,
+  computeStrumlineScrollSpeed,
   evaluateSansBoneDodgeResult,
   expandNotesToKeyCount,
   getContainedRect,
@@ -241,9 +245,45 @@ export class FnfGameLoop {
   private sserafimDarkAmt = 0;
   private sserafimCoverVisible = false;
   private sserafimDoorVisible = false;
+  private sserafimDoorKickPending = false;
+  private sserafimGfBeautiful = false;
   private sserafimFlashAlpha = 0;
   private sserafimLightsAlpha = 0;
   private sserafimPulseActive = false;
+
+  // SoniBuild36 (Carlos Sonic.exe V-Slice mod) state
+  private s1CardElapsedMs = -1;
+  private healthBarHidden = false;
+  private soniFade: {
+    color: string;
+    elapsedMs: number;
+    durationMs: number;
+    fadeIn: boolean;
+    applyToHud: boolean;
+  } | null = null;
+  private soniFlash: {
+    color: string;
+    elapsedMs: number;
+    durationMs: number;
+    applyToHud: boolean;
+  } | null = null;
+  private soniJumpscareMs = -1;
+  private brokenFlyingNotes = false;
+  private gfBeatSpeed = 1;
+  private iconBeatSpeed = 1;
+  private playerScrollSpeed = 1.6;
+  private opponentScrollSpeed = 1.6;
+  private scrollTween: {
+    target: 'player' | 'opponent' | 'both';
+    startVal: number;
+    endVal: number;
+    elapsedMs: number;
+    durationMs: number;
+  } | null = null;
+  private soniTransitionPauseMs = 0;
+  private soniBlueReceptorsMs = 0;
+  private gfScaredLoop = false;
+  private bfScaredLoop = false;
 
   // Babs Sneed HARDPORT dynamics
   private tiaraVisible = false;
@@ -252,6 +292,14 @@ export class FnfGameLoop {
   private tiaraAnimElapsedMs = 0;
   private spoonAnim = 'idle';
   private spoonAnimElapsedMs = 0;
+  private babsHidden = false;
+  private babsGobackPending = false;
+
+  // SoniBuild36 Your Mix pre-baked zero-lag visual buffers
+  private yourMixBgFrames: HTMLCanvasElement[] = [];
+  private yourMixBgCursor = 0;
+  private yourMixRedNotes: HTMLCanvasElement[] = [];
+  private yourMixHitCounter = 0;
 
   // Indie Cross Nightmare Run, Burning In Hell, Bad Time & Cuphead mechanics
   private nmHallwayLoopIdx = 0;
@@ -397,8 +445,20 @@ export class FnfGameLoop {
   };
 
   private hudEmitAccMs = 0;
+  private lastStatsEmitPerf = 0;
+  private firstActiveNoteIdx = 0;
   private renderCooldownMs = 0;
   private disposed = false;
+
+  private emitStatsThrottled(): void {
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.lastStatsEmitPerf < 80) return;
+    this.lastStatsEmitPerf = now;
+    this.hudEmitAccMs = 0;
+    this.stats.songTimeMs = Math.max(0, this.songTimeMs);
+    this.stats.durationMs = this.songDurationMs;
+    this.onStatsUpdate({ ...this.stats });
+  }
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -450,6 +510,8 @@ export class FnfGameLoop {
     this.notes = expandNotesToKeyCount(baseNotes, targetKeys).filter(
       (n) => this.songDurationMs <= 5000 || n.timeMs <= this.songDurationMs + 300
     );
+    this.notes.sort((a, b) => a.timeMs - b.timeMs || a.lane - b.lane);
+    this.firstActiveNoteIdx = 0;
     const effectiveTimeMs = this.songTimeMs - this.settings.audioOffsetMs;
     for (const n of this.notes) {
       if (n.timeMs < effectiveTimeMs - SAFE_ZONE_OFFSET_MS) {
@@ -623,9 +685,25 @@ export class FnfGameLoop {
       ]).catch(() => {});
     }
 
+    if (chart.songId === 'sonibuild36' || chart.stageId === 'fakehill') {
+      this.audio.preloadSfx('soniscrimer', '/mods/sonibuild36/sounds/scrimer.ogg').catch(() => {});
+    }
+
     this.randomBgSprite = null;
     this.randomNoteSprite = null;
     this.randomCharSprites = {};
+    this.yourMixBgFrames = [];
+    this.yourMixBgCursor = 0;
+    this.yourMixRedNotes = [];
+
+    const yourMixPoolPromise: Promise<Array<HTMLImageElement | null>> = chart.yourMixMode
+      ? Promise.race([
+          Promise.all(YOUR_MIX_BG_URLS.map((u) => loadImage(u).catch(() => null))),
+          new Promise<Array<HTMLImageElement | null>>((resolve) =>
+            setTimeout(() => resolve([]), 2800)
+          ),
+        ])
+      : Promise.resolve([]);
 
     const [
       _,
@@ -643,6 +721,7 @@ export class FnfGameLoop {
       rCharBf,
       rCharDad,
       rCharGf,
+      yourMixLoadedImgs,
     ] = await Promise.all([
       this.assets.notesAtlas ? Promise.resolve() : this.preloadSharedAssets(),
       loadStage(chart.stageId),
@@ -659,6 +738,7 @@ export class FnfGameLoop {
       chart.randomCharSprites?.bf ? loadRandomSpriteResource(chart.randomCharSprites.bf) : Promise.resolve(null),
       chart.randomCharSprites?.dad ? loadRandomSpriteResource(chart.randomCharSprites.dad) : Promise.resolve(null),
       chart.randomCharSprites?.gf ? loadRandomSpriteResource(chart.randomCharSprites.gf) : Promise.resolve(null),
+      yourMixPoolPromise,
     ]);
 
     if (this.disposed) return;
@@ -667,23 +747,113 @@ export class FnfGameLoop {
     this.randomNoteSprite = rNote;
     this.randomCharSprites = { bf: rCharBf, dad: rCharDad, gf: rCharGf };
 
-    // Downscale massive (>2048px) stage textures cleanly once for smooth software Canvas2D
-    for (const [k, img] of stage.images.entries()) {
-      if (img.width > 2048) {
+    if (chart.yourMixMode && typeof document !== 'undefined') {
+      const validBgs: Array<HTMLImageElement | HTMLCanvasElement> = yourMixLoadedImgs.filter(
+        (im): im is HTMLImageElement => Boolean(im && im.width > 0 && im.height > 0)
+      );
+      for (const im of stage.images.values()) {
+        if (im && im.width > 0) validBgs.push(im);
+      }
+      for (const bgSrc of validBgs.slice(0, 18)) {
+        const bgCanvas = document.createElement('canvas');
+        bgCanvas.width = 640;
+        bgCanvas.height = 360;
+        const bctx = bgCanvas.getContext('2d');
+        if (bctx) {
+          bctx.drawImage(bgSrc, 0, 0, 640, 360);
+          // 52% darker + scary blood-red hue pre-baked once so 0 per-frame filter cost
+          bctx.fillStyle = 'rgba(0, 0, 0, 0.52)';
+          bctx.fillRect(0, 0, 640, 360);
+          bctx.globalCompositeOperation = 'multiply';
+          bctx.fillStyle = 'rgb(190, 24, 34)';
+          bctx.fillRect(0, 0, 640, 360);
+          bctx.globalCompositeOperation = 'source-over';
+          bctx.fillStyle = 'rgba(130, 0, 14, 0.34)';
+          bctx.fillRect(0, 0, 640, 360);
+          this.yourMixBgFrames.push(bgCanvas);
+        }
+      }
+
+      // Pre-bake 18 varied blood-red randomized note sprites (sampled from note frames & loaded sprites)
+      const noteSprites: HTMLCanvasElement[] = [];
+      const addRedNoteCanvas = (drawFn: (nctx: CanvasRenderingContext2D) => void) => {
+        const nc = document.createElement('canvas');
+        nc.width = 104;
+        nc.height = 104;
+        const nctx = nc.getContext('2d');
+        if (!nctx) return;
+        drawFn(nctx);
+        nctx.globalCompositeOperation = 'source-atop';
+        nctx.fillStyle = 'rgba(195, 8, 22, 0.62)';
+        nctx.fillRect(0, 0, 104, 104);
+        nctx.globalCompositeOperation = 'source-over';
+        noteSprites.push(nc);
+      };
+
+      if (this.assets.notesAtlas) {
+        const na = this.assets.notesAtlas;
+        for (const prefix of Object.values(NOTE_PREFIXES)) {
+          const fr = getFramesByPrefix(na.frames, prefix)[0];
+          if (fr) {
+            addRedNoteCanvas((nctx) => {
+              drawSparrowFrame(nctx, na.image, fr, 52, 52, 0.64, 0.64, 'center', na.sheetScale);
+            });
+          }
+        }
+      }
+      for (const bgSrc of validBgs.slice(0, 12)) {
+        addRedNoteCanvas((nctx) => {
+          nctx.save();
+          nctx.beginPath();
+          nctx.arc(52, 52, 44, 0, Math.PI * 2);
+          nctx.clip();
+          nctx.drawImage(bgSrc, 4, 4, 96, 96);
+          nctx.restore();
+          nctx.strokeStyle = '#ff2a4d';
+          nctx.lineWidth = 4;
+          nctx.beginPath();
+          nctx.arc(52, 52, 44, 0, Math.PI * 2);
+          nctx.stroke();
+        });
+      }
+      if (oppLoaded?.type === 'image' && oppLoaded.staticImage) {
+        const eyeImg = oppLoaded.staticImage;
+        addRedNoteCanvas((nctx) => {
+          nctx.drawImage(eyeImg, 8, 8, 88, 88);
+        });
+      }
+      this.yourMixRedNotes = noteSprites;
+    }
+
+    const downscaleOversizedMap = (targetStage: LoadedStage) => {
+      const scaledHolder = targetStage as unknown as {
+        scaled?: Map<string, { canvas: HTMLCanvasElement; origW: number; origH: number }>;
+      };
+      const addEntry = (key: string, img: HTMLImageElement) => {
+        if (img.width <= 2048 || typeof document === 'undefined') return;
         const sc = 2048 / img.width;
         const c = document.createElement('canvas');
-        c.width = Math.round(img.width * sc);
-        c.height = Math.round(img.height * sc);
+        c.width = Math.max(2, Math.round(img.width * sc));
+        c.height = Math.max(2, Math.round(img.height * sc));
         const cctx = c.getContext('2d');
         if (cctx) {
           cctx.drawImage(img, 0, 0, c.width, c.height);
-          (stage as unknown as { scaled?: Map<string, { canvas: HTMLCanvasElement; origW: number; origH: number }> }).scaled ??= new Map();
-          (stage as unknown as { scaled: Map<string, { canvas: HTMLCanvasElement; origW: number; origH: number }> }).scaled.set(k, {
-            canvas: c,
-            origW: img.width,
-            origH: img.height,
-          });
+          scaledHolder.scaled ??= new Map();
+          scaledHolder.scaled.set(key, { canvas: c, origW: img.width, origH: img.height });
         }
+      };
+      for (const [k, img] of targetStage.images.entries()) {
+        addEntry(k, img);
+      }
+      if (targetStage.extraImages) {
+        const floorImg = targetStage.extraImages.get('floor');
+        if (floorImg) addEntry('__extra_floor', floorImg);
+      }
+    };
+    downscaleOversizedMap(stage);
+    if (stage.extraStages) {
+      for (const es of stage.extraStages.values()) {
+        downscaleOversizedMap(es);
       }
     }
 
@@ -741,6 +911,18 @@ export class FnfGameLoop {
     };
 
     this.audio.setSongBuffers(instBuf, bfBuf, oppBuf);
+    if (chart.yourMixMode && bfBuf) {
+      try {
+        const vocalSamples = bfBuf.getChannelData(0);
+        const targetKeys = resolveTargetKeyCount(chart.keyCount, this.settings.keyCount);
+        this.chart = {
+          ...chart,
+          notes: boostYourMixWithVocalPcm(chart.notes, vocalSamples, bfBuf.sampleRate, targetKeys),
+        };
+      } catch {
+        // Keep base vocal-synced chart if PCM read fails
+      }
+    }
     const audioDurMs = this.audio.getSongDurationMs();
     // If real audio decoded and chart has leftover post-audio template sections (like Garcello's Fading),
     // align song duration cleanly to the real decoded audio length.
@@ -775,7 +957,8 @@ export class FnfGameLoop {
     this.camX = this.camTargetX;
     this.camY = this.camTargetY;
 
-    this.resetRunState(skipCountdown);
+    const effectiveSkipCountdown = skipCountdown || chart.songId === 'sonibuild36';
+    this.resetRunState(effectiveSkipCountdown);
     this.setState('playing');
     this.startLoop();
   }
@@ -792,6 +975,8 @@ export class FnfGameLoop {
       this.songDurationMs > 5000
         ? expanded.filter((n) => n.timeMs <= this.songDurationMs + 300)
         : expanded;
+    this.notes.sort((a, b) => a.timeMs - b.timeMs || a.lane - b.lane);
+    this.firstActiveNoteIdx = 0;
 
     this.processedEventIdx = 0;
     this.lastBeat = -999;
@@ -819,15 +1004,36 @@ export class FnfGameLoop {
     this.sserafimDarkAmt = 0;
     this.sserafimCoverVisible = false;
     this.sserafimDoorVisible = false;
+    this.sserafimDoorKickPending = false;
+    this.sserafimGfBeautiful = false;
     this.sserafimFlashAlpha = 0;
     this.sserafimLightsAlpha = 0;
     this.sserafimPulseActive = false;
+    this.s1CardElapsedMs = this.chart?.songId === 'sonibuild36' ? 0 : -1;
+    this.healthBarHidden = false;
+    this.soniFade = null;
+    this.soniFlash = null;
+    this.soniJumpscareMs = -1;
+    this.brokenFlyingNotes = false;
+    this.gfBeatSpeed = 1;
+    this.iconBeatSpeed = 1;
+    const baseScroll = this.chart?.scrollSpeed || 1.6;
+    this.playerScrollSpeed = baseScroll;
+    this.opponentScrollSpeed = baseScroll;
+    this.scrollTween = null;
+    this.soniTransitionPauseMs = 0;
+    this.soniBlueReceptorsMs = 0;
+    this.gfScaredLoop = false;
+    this.bfScaredLoop = false;
     this.tiaraVisible = false;
     this.spoonVisible = false;
     this.tiaraAnim = 'idle';
     this.tiaraAnimElapsedMs = 0;
     this.spoonAnim = 'idle';
     this.spoonAnimElapsedMs = 0;
+    this.babsHidden = false;
+    this.babsGobackPending = false;
+    this.yourMixHitCounter = 0;
     this.nmHallwayLoopIdx = 0;
     this.nmDarkMode = false;
     this.nmStairsMode = false;
@@ -867,6 +1073,14 @@ export class FnfGameLoop {
       victory: false,
       songTimeMs: 0,
       durationMs: this.songDurationMs,
+      yourMixDisplay: this.chart?.yourMixMode
+        ? {
+            keys: this.chart.displayKeysCount || '5,484,094,245',
+            bpm: this.chart.displayBpm || '5,484,094,245',
+            speed: this.chart.displayScrollSpeed || '999999999999999999...',
+            notes: this.chart.displayNotesCount || '700,000,000,000,000',
+          }
+        : undefined,
     };
 
     if (skipCountdown) {
@@ -890,8 +1104,9 @@ export class FnfGameLoop {
     if (!this.chart) return;
     this.audio.stopMenuMusic();
     this.audio.stopSong();
-    this.resetRunState(false);
+    this.resetRunState(this.chart.songId === 'sonibuild36');
     this.setState('playing');
+    this.startLoop();
   }
 
   pause(): void {
@@ -904,11 +1119,12 @@ export class FnfGameLoop {
 
   resume(): void {
     if (this.gameState !== 'paused') return;
-    if (this.songStarted) {
+    if (this.songStarted && this.soniTransitionPauseMs <= 0) {
       this.audio.resumeSong();
     }
     this.lastPerfTime = performance.now();
     this.setState('playing');
+    this.startLoop();
   }
 
   stop(): void {
@@ -928,26 +1144,36 @@ export class FnfGameLoop {
 
   private startLoop(): void {
     if (this.rafId !== null) cancelAnimationFrame(this.rafId);
+    if (this.gameState !== 'playing') {
+      this.rafId = null;
+      return;
+    }
     this.lastPerfTime = performance.now();
     this.renderCooldownMs = 0;
     const tick = (now: number) => {
-      if (this.disposed) return;
+      if (this.disposed || this.gameState !== 'playing') {
+        this.rafId = null;
+        return;
+      }
       const rawDt = (now - this.lastPerfTime) / 1000;
       this.lastPerfTime = now;
       const dt = Math.min(Math.max(rawDt, 0), 0.05);
 
-      if (this.gameState === 'playing') {
-        this.update(dt);
-        this.renderCooldownMs -= dt * 1000;
-        if (this.renderCooldownMs <= 0) {
-          const r0 = performance.now();
-          this.render();
-          const renderMs = performance.now() - r0;
-          const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver;
-          this.renderCooldownMs = isAutomated ? Math.max(380, renderMs * 4) : renderMs > 10 ? 24 : 0;
-        }
+      this.update(dt);
+      this.renderCooldownMs -= dt * 1000;
+      if (this.renderCooldownMs <= 0) {
+        const r0 = performance.now();
+        this.render();
+        const renderMs = performance.now() - r0;
+        const isAutomated = typeof navigator !== 'undefined' && navigator.webdriver;
+        this.renderCooldownMs = computeRenderCooldownMs(renderMs, isAutomated);
       }
-      this.rafId = requestAnimationFrame(tick);
+
+      if (!this.disposed && this.gameState === 'playing') {
+        this.rafId = requestAnimationFrame(tick);
+      } else {
+        this.rafId = null;
+      }
     };
     this.rafId = requestAnimationFrame(tick);
   }
@@ -983,6 +1209,31 @@ export class FnfGameLoop {
     const rate = Math.max(0.5, Math.min(2.0, this.settings.playbackRate || 1));
     const dtMs = dt * 1000 * rate;
     const crochetMs = (60 / this.chart.bpm) * 1000;
+
+    // Intentional non-blocking SoniBuild36 "blue pause" transition freeze
+    if (this.soniTransitionPauseMs > 0) {
+      this.soniTransitionPauseMs = Math.max(0, this.soniTransitionPauseMs - dt * 1000);
+      if (this.soniTransitionPauseMs <= 0 && this.songStarted) {
+        this.audio.resumeSong();
+      }
+      return;
+    }
+
+    if (this.scrollTween) {
+      this.scrollTween.elapsedMs += dtMs;
+      const t = Math.min(1, this.scrollTween.elapsedMs / Math.max(1, this.scrollTween.durationMs));
+      const val = this.scrollTween.startVal + (this.scrollTween.endVal - this.scrollTween.startVal) * t;
+      if (this.scrollTween.target === 'opponent' || this.scrollTween.target === 'both') {
+        this.opponentScrollSpeed = val;
+      }
+      if (this.scrollTween.target === 'player' || this.scrollTween.target === 'both') {
+        this.playerScrollSpeed = val;
+      }
+      if (t >= 1) this.scrollTween = null;
+    }
+    if (this.soniBlueReceptorsMs > 0) {
+      this.soniBlueReceptorsMs = Math.max(0, this.soniBlueReceptorsMs - dtMs);
+    }
 
     // 1. Countdown or Audio-synced Song Time
     if (this.countdownActive) {
@@ -1034,9 +1285,17 @@ export class FnfGameLoop {
       this.processedEventIdx++;
     }
 
-    // 4. Process Opponent Auto-Sing Notes & Botplay
-    for (let i = 0; i < this.notes.length; i++) {
+    // 4. Process Opponent Auto-Sing Notes & Botplay (cursor-indexed + sorted break beyond 500ms lookahead)
+    while (
+      this.firstActiveNoteIdx < this.notes.length &&
+      (this.notes[this.firstActiveNoteIdx].hit || this.notes[this.firstActiveNoteIdx].missed) &&
+      !this.notes[this.firstActiveNoteIdx].holding
+    ) {
+      this.firstActiveNoteIdx++;
+    }
+    for (let i = this.firstActiveNoteIdx; i < this.notes.length; i++) {
       const note = this.notes[i];
+      if (note.timeMs > effectiveTimeMs + 500) break;
       if (note.hit || note.missed) continue;
 
       const localLane = note.isPlayer ? note.lane : Math.max(0, note.lane - this.activeKeyCount);
@@ -1101,6 +1360,8 @@ export class FnfGameLoop {
             } else {
               this.triggerCharacterAnim(actor, oppHasAlt ? altName : SING_ANIMS[note.direction], 440);
             }
+          } else if (note.kind === 'gf') {
+            this.triggerCharacterAnim(this.gfChar, SING_ANIMS[note.direction], 460);
           } else {
             this.triggerCharacterAnim(actor, SING_ANIMS[note.direction], 440);
           }
@@ -1195,6 +1456,47 @@ export class FnfGameLoop {
     this.updateCharacterRuntime(this.eunchaeChar, dtMs);
     this.tiaraAnimElapsedMs += dtMs;
     this.spoonAnimElapsedMs += dtMs;
+
+    if (
+      this.sserafimDoorKickPending &&
+      this.yunjinChar.animName === 'kick2' &&
+      this.yunjinChar.animElapsedMs >= 958
+    ) {
+      this.sserafimDoorVisible = true;
+      this.sserafimDoorKickPending = false;
+    }
+
+    if (this.babsGobackPending && this.oppChar.animName === 'goback' && this.oppChar.holdTimerMs <= 0) {
+      this.babsGobackPending = false;
+      this.babsHidden = true;
+    }
+
+    if (this.s1CardElapsedMs >= 0) {
+      this.s1CardElapsedMs += dtMs;
+      if (this.s1CardElapsedMs >= 2650) {
+        this.s1CardElapsedMs = -1;
+      }
+    }
+    if (this.soniFade) {
+      this.soniFade.elapsedMs += dtMs;
+      if (this.soniFade.elapsedMs >= this.soniFade.durationMs) {
+        if (this.soniFade.fadeIn) this.soniFade = null;
+        else this.soniFade.elapsedMs = this.soniFade.durationMs;
+      }
+    }
+    if (this.soniFlash) {
+      this.soniFlash.elapsedMs += dtMs;
+      if (this.soniFlash.elapsedMs >= this.soniFlash.durationMs) {
+        this.soniFlash = null;
+      }
+    }
+    if (this.soniJumpscareMs >= 0) {
+      this.soniJumpscareMs += dtMs;
+      const screamFrames = this.stage?.extraAtlases?.get('javiergrito')?.frames.length || 39;
+      if (this.soniJumpscareMs >= (screamFrames / 50) * 1000) {
+        this.soniJumpscareMs = -1;
+      }
+    }
 
     if (this.stage?.id === 'bendyChase') {
       const scrollRes = computeSeamlessHallwayScroll(this.nmScrollOffset, dt * 1150, 2400);
@@ -1440,10 +1742,11 @@ export class FnfGameLoop {
       return;
     }
 
-    // Throttled HUD stat sync (~10Hz)
+    // Throttled HUD stat sync (~12Hz)
     this.hudEmitAccMs += dtMs;
     if (this.hudEmitAccMs >= 100) {
       this.hudEmitAccMs = 0;
+      this.lastStatsEmitPerf = typeof performance !== 'undefined' ? performance.now() : Date.now();
       this.stats.songTimeMs = Math.max(0, this.songTimeMs);
       this.stats.durationMs = this.songDurationMs;
       this.onStatsUpdate({ ...this.stats });
@@ -1490,13 +1793,15 @@ export class FnfGameLoop {
   }
 
   private onBeatHit(beat: number): void {
-    this.iconScale = 1.2;
+    if (beat >= 0 && beat % Math.max(1, this.iconBeatSpeed || 1) === 0) {
+      this.iconScale = 1.2;
+    }
     this.onBeatPulse?.(beat);
 
     const bopRate = Math.max(1, this.camBopRate || 4);
     if (beat >= 0 && beat % bopRate === 0) {
-      this.camZoom += 0.025 * this.camBopIntensity;
-      this.hudZoom += 0.035 * this.camBopIntensity;
+      this.camZoom = Math.min(this.camBaseZoom + 0.24, this.camZoom + 0.025 * this.camBopIntensity);
+      this.hudZoom = Math.min(1.18, this.hudZoom + 0.035 * this.camBopIntensity);
       this.phillyLightIdx = (this.phillyLightIdx + 1) % PHILLY_LIGHT_COLORS.length;
       this.phillyLightAlpha = 1.0;
     }
@@ -1573,8 +1878,16 @@ export class FnfGameLoop {
       }
     }
 
-      // Babs Sneed HARDPORT beats: beat 208 shows Tiara & Spoon; beat 212/228 blanks; beat 301 Babs jumpin
+      // Babs Sneed HARDPORT beats: beat 208 Babs goback + Tiara/Spoon; beat 212/228 blanks; beat 301 Babs jumpin
       if (this.stage?.id === 'babsBackyard') {
+        if (beat === 208) {
+          if (this.oppChar.loaded?.config.animations.some((a) => a.name === 'goback')) {
+            this.triggerCharacterAnim(this.oppChar, 'goback', 560);
+            this.babsGobackPending = true;
+          } else {
+            this.babsHidden = true;
+          }
+        }
         if (beat >= 208) {
           this.tiaraVisible = true;
           this.spoonVisible = true;
@@ -1592,24 +1905,32 @@ export class FnfGameLoop {
           this.camBaseZoom = 1.0;
         }
         if (beat === 301) {
+          this.babsHidden = false;
+          this.babsGobackPending = false;
           this.triggerCharacterAnim(this.oppChar, 'jumpin', 650);
         }
       }
 
-      // GF dances every beat (unless locked in scared/shoot/alt pose; Ballistic uses Whitty scared pose)
+      // GF dances every gfBeatSpeed beats (unless locked in scared pose during Ballistic or Javier phase)
       this.gfChar.danceToggle = !this.gfChar.danceToggle;
-      if (this.gfChar.holdTimerMs <= 0) {
-        const useBallisticScared =
-          this.stage?.id === 'whittyAlleyBallistic' &&
+      if (this.gfChar.holdTimerMs <= 0 && (beat % Math.max(1, this.gfBeatSpeed || 1) === 0)) {
+        const useScared =
+          (this.stage?.id === 'whittyAlleyBallistic' || this.gfScaredLoop) &&
           this.gfChar.loaded?.config.animations.some((a) => a.name === 'scared');
         const hasDanceLeft = this.gfChar.loaded?.config.animations.some((a) => a.name === 'danceLeft');
-        const targetGfAnim = useBallisticScared
+        const baseGfAnim = useScared
           ? 'scared'
           : hasDanceLeft
             ? this.gfChar.danceToggle
               ? 'danceLeft'
               : 'danceRight'
             : 'idle';
+        const beautifulCandidate = `${baseGfAnim}-beautiful`;
+        const targetGfAnim =
+          this.sserafimGfBeautiful &&
+          this.gfChar.loaded?.config.animations.some((a) => a.name === beautifulCandidate)
+            ? beautifulCandidate
+            : baseGfAnim;
         const curDur = this.getCharacterClipDurationMs(this.gfChar, this.gfChar.animName);
         if (this.gfChar.animName !== targetGfAnim || this.gfChar.animElapsedMs >= curDur - 30) {
           this.playCharacterAnim(this.gfChar, targetGfAnim);
@@ -1629,20 +1950,30 @@ export class FnfGameLoop {
         }
       }
 
-      // BF & Opponent idle dance ONLY when not singing AND not mid-idle-animation (fixes Pico freeze bug!)
+      // BF & Opponent idle dance (BF keeps scared pose during SoniBuild36 Javier phase)
       if (this.bfChar.holdTimerMs <= 0 && this.bfChar.specialAnimUntilMs <= 0) {
-        const hasBfDance = this.bfChar.loaded?.config.animations.some((a) => a.name === 'danceLeft');
-        if (hasBfDance) {
-          this.bfChar.danceToggle = !this.bfChar.danceToggle;
-          const tBf = this.bfChar.danceToggle ? 'danceLeft' : 'danceRight';
-          const dBf = this.getCharacterClipDurationMs(this.bfChar, this.bfChar.animName);
-          if (this.bfChar.animName !== tBf || this.bfChar.animElapsedMs >= dBf - 30) {
-            this.playCharacterAnim(this.bfChar, tBf);
+        const bfHasScared =
+          this.bfScaredLoop &&
+          this.bfChar.loaded?.config.animations.some((a) => a.name === 'scared');
+        if (bfHasScared) {
+          const scaredDur = this.getCharacterClipDurationMs(this.bfChar, 'scared');
+          if (this.bfChar.animName !== 'scared' || this.bfChar.animElapsedMs >= scaredDur - 30) {
+            this.playCharacterAnim(this.bfChar, 'scared');
           }
         } else {
-          const bfClipMs = this.getCharacterClipDurationMs(this.bfChar, this.bfChar.animName);
-          if (this.bfChar.animName !== 'idle' || this.bfChar.animElapsedMs >= bfClipMs - 30) {
-            this.playCharacterAnim(this.bfChar, 'idle');
+          const hasBfDance = this.bfChar.loaded?.config.animations.some((a) => a.name === 'danceLeft');
+          if (hasBfDance) {
+            this.bfChar.danceToggle = !this.bfChar.danceToggle;
+            const tBf = this.bfChar.danceToggle ? 'danceLeft' : 'danceRight';
+            const dBf = this.getCharacterClipDurationMs(this.bfChar, this.bfChar.animName);
+            if (this.bfChar.animName !== tBf || this.bfChar.animElapsedMs >= dBf - 30) {
+              this.playCharacterAnim(this.bfChar, tBf);
+            }
+          } else {
+            const bfClipMs = this.getCharacterClipDurationMs(this.bfChar, this.bfChar.animName);
+            if (this.bfChar.animName !== 'idle' || this.bfChar.animElapsedMs >= bfClipMs - 30) {
+              this.playCharacterAnim(this.bfChar, 'idle');
+            }
           }
         }
       }
@@ -1936,10 +2267,151 @@ export class FnfGameLoop {
       const clipDur = this.getCharacterClipDurationMs(this.yunjinChar, animName);
       const holdDur = isFinal ? Math.max(2550, clipDur) : Math.max(460, clipDur);
       if (isFinal) {
-        this.sserafimDoorVisible = true;
+        this.sserafimDoorKickPending = true;
       }
       this.yunjinChar.specialAnimUntilMs = holdDur;
       this.triggerCharacterAnim(this.yunjinChar, animName, holdDur);
+    } else if (name === 'sserafimBeautiful' && value && typeof value === 'object') {
+      this.sserafimGfBeautiful = Boolean((value as { beautiful?: boolean }).beautiful);
+    } else if (name === 'ScrollSpeed' && this.chart && value && typeof value === 'object') {
+      if (this.chart.yourMixMode) return;
+      const v = value as { scroll?: number; absolute?: boolean; duration?: number; strumline?: string };
+      const rawScroll = Number(v.scroll);
+      if (Number.isFinite(rawScroll) && rawScroll > 0) {
+        const targetSpeed = computeStrumlineScrollSpeed(
+          this.chart.scrollSpeed,
+          rawScroll,
+          v.absolute !== false
+        );
+        const targetStrum: 'player' | 'opponent' | 'both' =
+          v.strumline === 'opponent'
+            ? 'opponent'
+            : v.strumline === 'player'
+              ? 'player'
+              : 'both';
+        const steps = typeof v.duration === 'number' ? v.duration : 0;
+        const stepMs = (60 / (this.chart.bpm || 120)) * 250;
+        const durationMs = steps > 0 ? stepMs * steps : 0;
+        const startVal =
+          targetStrum === 'opponent' ? this.opponentScrollSpeed : this.playerScrollSpeed;
+        if (durationMs > 20) {
+          this.scrollTween = {
+            target: targetStrum,
+            startVal,
+            endVal: targetSpeed,
+            elapsedMs: 0,
+            durationMs,
+          };
+        } else {
+          if (targetStrum === 'opponent' || targetStrum === 'both') this.opponentScrollSpeed = targetSpeed;
+          if (targetStrum === 'player' || targetStrum === 'both') this.playerScrollSpeed = targetSpeed;
+          this.scrollTween = null;
+        }
+      }
+    } else if (name === 'Set GF Speed' && value && typeof value === 'object') {
+      const sp = parseInt(String((value as { value1?: string | number }).value1 ?? '1'), 10);
+      if (Number.isFinite(sp) && sp >= 1) this.gfBeatSpeed = sp;
+    } else if (name === 'Set Icon Speed' && value && typeof value === 'object') {
+      const sp = parseInt(String((value as { value1?: string | number }).value1 ?? '1'), 10);
+      if (Number.isFinite(sp) && sp >= 1) this.iconBeatSpeed = sp;
+    } else if (name === 'HealthBarInvisible') {
+      this.healthBarHidden = !this.healthBarHidden;
+    } else if (name === 'extra-events-cameraFadeEvent' && value && typeof value === 'object') {
+      const v = value as { color?: number; duration?: number; shouldFadeIn?: boolean; applyToHud?: boolean };
+      const stepMs = (60 / (this.chart?.bpm || 120)) * 250;
+      const steps = typeof v.duration === 'number' ? Math.max(0.5, v.duration) : 4;
+      this.soniFade = {
+        color: this.mapVSliceColor(v.color ?? 0),
+        elapsedMs: 0,
+        durationMs: (stepMs * steps) / Math.max(0.5, this.settings.playbackRate || 1),
+        fadeIn: v.shouldFadeIn !== false,
+        applyToHud: Boolean(v.applyToHud),
+      };
+    } else if (name === 'extra-events-cameraFlashEvent' && value && typeof value === 'object') {
+      const v = value as { color?: number; duration?: number; applyToHud?: boolean };
+      const stepMs = (60 / (this.chart?.bpm || 120)) * 250;
+      const steps = typeof v.duration === 'number' ? Math.max(0.5, v.duration) : 4;
+      const durMs = (stepMs * steps) / Math.max(0.5, this.settings.playbackRate || 1);
+      if (v.color === 1) {
+        this.soniBlueReceptorsMs = Math.max(this.soniBlueReceptorsMs, durMs);
+      }
+      this.soniFlash = {
+        color: this.mapVSliceColor(v.color ?? 12),
+        elapsedMs: 0,
+        durationMs: durMs,
+        applyToHud: Boolean(v.applyToHud),
+      };
+    } else if (name === 'CharacterChange+' && value && typeof value === 'object') {
+      if (this.chart?.yourMixMode) return;
+      const v = value as { character?: string; newchar?: string };
+      const targetSlot = (v.character || 'dad').toLowerCase();
+      const newCharId = (v.newchar || '').trim();
+      if (newCharId) {
+        const preloaded = this.stage.extraChars?.get(newCharId);
+        const applySwap = (loaded: LoadedCharacter | null) => {
+          if (!loaded || this.disposed) return;
+          if (targetSlot === 'bf') {
+            this.bfChar.loaded = loaded;
+            this.playCharacterAnim(this.bfChar, 'idle');
+          } else if (targetSlot === 'gf') {
+            this.gfChar.loaded = loaded;
+            this.playCharacterAnim(this.gfChar, 'idle');
+          } else {
+            this.oppChar.loaded = loaded;
+            this.oppChar.holdTimerMs = 0;
+            this.oppChar.specialAnimUntilMs = 0;
+            this.playCharacterAnim(this.oppChar, 'idle');
+          }
+        };
+        if (preloaded) {
+          applySwap(preloaded);
+        } else {
+          loadCharacter(newCharId).then(applySwap).catch(() => {});
+        }
+      }
+    } else if (name === 'ChangeStage' && value && typeof value === 'object') {
+      if (this.chart?.yourMixMode) return;
+      const sid = String((value as { stageid?: string }).stageid || '').trim();
+      if (sid) {
+        if (sid === 'glitchill' && this.chart?.songId === 'sonibuild36') {
+          this.soniTransitionPauseMs = 380;
+          this.soniBlueReceptorsMs = Math.max(this.soniBlueReceptorsMs, 650);
+          if (this.songStarted) {
+            this.audio.pauseSong();
+          }
+          this.gfScaredLoop = true;
+          this.bfScaredLoop = true;
+          this.triggerCharacterAnim(this.gfChar, 'scared', 600);
+          this.triggerCharacterAnim(this.bfChar, 'scared', 600);
+        }
+        const preloadedStage = this.stage.extraStages?.get(sid);
+        const applyStage = (nextStage: LoadedStage) => {
+          if (this.disposed) return;
+          // Preserve extraChars / extraAtlases / extraImages (e.g. javiergrito, javier_quieto) across swap
+          nextStage.extraChars = nextStage.extraChars || this.stage?.extraChars;
+          nextStage.extraAtlases = nextStage.extraAtlases || this.stage?.extraAtlases;
+          nextStage.extraStages = nextStage.extraStages || this.stage?.extraStages;
+          this.stage = nextStage;
+          const rawZoom = nextStage.config.cameraZoom ?? 0.9;
+          this.stageDefaultZoom = rawZoom > 0.92 ? 0.92 : Math.max(0.42, rawZoom);
+          this.camBaseZoom = this.stageDefaultZoom;
+          this.camZoom = this.camBaseZoom;
+        };
+        if (preloadedStage) {
+          applyStage(preloadedStage);
+        } else {
+          loadStage(sid).then(applyStage).catch(() => {});
+        }
+      }
+    } else if (name === 'Jumpscare') {
+      this.soniJumpscareMs = 0;
+    } else if (name === 'extra-events-playSoundEvent' && value && typeof value === 'object') {
+      const v = value as { audioName?: string; vol?: number };
+      if (v.audioName === 'scrimer') {
+        this.audio.playSfx('soniscrimer', typeof v.vol === 'number' ? v.vol : 1);
+      }
+    } else if (name === 'Broken Flying Notes' && value && typeof value === 'object') {
+      this.brokenFlyingNotes = String((value as { value1?: string }).value1).toLowerCase() === 'true';
     } else if (name === 'TriggerRandomDodge' && value && typeof value === 'object') {
       const kind = ((value as { kind?: string }).kind || 'sans') as 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout';
       if (!this.sansDodgeWindow?.active) {
@@ -1961,12 +2433,25 @@ export class FnfGameLoop {
       } else if ((v.target === 'dad' || v.target === 'opponent') && v.anim) {
         this.triggerCharacterAnim(this.oppChar, v.anim, 550);
       } else if (v.target === 'gf' && v.anim) {
-        this.triggerCharacterAnim(this.gfChar, v.anim, 550);
+        if (v.anim === 'scared' && this.chart?.songId === 'sonibuild36') {
+          this.gfScaredLoop = true;
+          this.bfScaredLoop = true;
+        }
+        this.triggerCharacterAnim(this.gfChar, v.anim, 900);
       }
-    } else if (name === 'AddCameraZoom') {
-      const v = (value && typeof value === 'object' ? value : {}) as { cam?: number; hud?: number };
-      this.camZoom += v.cam ?? 0.04;
-      this.hudZoom += v.hud ?? 0.05;
+    } else if (name === 'AddCameraZoom' || name === 'Add Camera Zoom') {
+      const v = (value && typeof value === 'object' ? value : {}) as {
+        cam?: number;
+        hud?: number;
+        value1?: string | number;
+        value2?: string | number;
+      };
+      const pCam = v.cam ?? (v.value1 !== undefined && String(v.value1).trim() !== '' ? Number(v.value1) : 0.015);
+      const pHud = v.hud ?? (v.value2 !== undefined && String(v.value2).trim() !== '' ? Number(v.value2) : 0.03);
+      const addCam = Number.isFinite(pCam) ? Math.max(-0.25, Math.min(0.25, pCam)) : 0.015;
+      const addHud = Number.isFinite(pHud) ? Math.max(-0.25, Math.min(0.25, pHud)) : 0.03;
+      this.camZoom = Math.max(0.35, Math.min(this.camBaseZoom + 0.26, this.camZoom + addCam));
+      this.hudZoom = Math.max(0.75, Math.min(1.18, this.hudZoom + addHud));
     } else if (name === 'ScreenShake') {
       const intensity = typeof value === 'number' ? value : (value as { intensity?: number })?.intensity ?? 0.35;
       this.screenShakeTrauma = Math.max(this.screenShakeTrauma, Math.min(1, intensity));
@@ -1980,6 +2465,41 @@ export class FnfGameLoop {
       if (typeof speed === 'number' && speed > 0.2) {
         this.chart.scrollSpeed = speed;
       }
+    }
+  }
+
+  private mapVSliceColor(code: number): string {
+    switch (code) {
+      case 0:
+        return '#000000';
+      case 1:
+        return '#0000ff';
+      case 2:
+        return '#a52a2a';
+      case 3:
+        return '#00ffff';
+      case 4:
+        return '#808080';
+      case 5:
+        return '#008000';
+      case 6:
+        return '#00ff00';
+      case 7:
+        return '#ff00ff';
+      case 8:
+        return '#ffa500';
+      case 9:
+        return '#800080';
+      case 10:
+        return '#ff0000';
+      case 11:
+        return 'transparent';
+      case 12:
+        return '#ffffff';
+      case 13:
+        return '#ffff00';
+      default:
+        return '#ffffff';
     }
   }
 
@@ -2070,10 +2590,12 @@ export class FnfGameLoop {
       this.stats.accuracy = computeAccuracy(this.stats);
       this.stats.rank = computeRank(this.stats.accuracy, this.stats.misses);
       this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.45);
-      this.audio.duckPlayerVocals(550);
+      if (!this.chart?.yourMixMode) {
+        this.audio.duckPlayerVocals(550);
+      }
       this.audio.playSfx('miss1', 0.65);
       this.triggerCharacterAnim(playerActor, MISS_ANIMS[note.direction], 460);
-      this.onStatsUpdate({ ...this.stats });
+      this.emitStatsThrottled();
       return;
     }
 
@@ -2132,7 +2654,6 @@ export class FnfGameLoop {
       this.triggerCharacterAnim(playerActor, 'dodge', 480);
     } else if (note.kind === 'gf') {
       this.triggerCharacterAnim(this.gfChar, SING_ANIMS[note.direction], 460);
-      this.triggerCharacterAnim(playerActor, SING_ANIMS[note.direction], 460);
     } else if (note.kind === 'weekend-1-cockgun') {
       this.triggerCharacterAnim(playerActor, 'cock', 480);
     } else if (note.kind === 'weekend-1-firegun' || note.kind === 'spraycan') {
@@ -2164,6 +2685,17 @@ export class FnfGameLoop {
       this.triggerCharacterAnim(playerActor, anim, 460);
       if (this.sserafimSinging[4]) this.triggerCharacterAnim(this.bfChar, anim, 460);
       if (this.sserafimSinging[5]) this.triggerCharacterAnim(this.gfChar, anim, 460);
+    } else if (this.chart?.yourMixMode && !this.settings.playAsOpponent) {
+      this.yourMixHitCounter++;
+      if (this.yourMixHitCounter % 6 === 0) {
+        this.triggerCharacterAnim(
+          playerActor,
+          this.yourMixHitCounter % 12 === 0 ? 'dodge' : 'attack',
+          360
+        );
+      } else {
+        this.triggerCharacterAnim(playerActor, SING_ANIMS[note.direction], 460);
+      }
     } else {
       this.triggerCharacterAnim(playerActor, SING_ANIMS[note.direction], 460);
     }
@@ -2176,7 +2708,7 @@ export class FnfGameLoop {
       this.spawnSplash(localLane, note.direction);
     }
     this.spawnPopup(outcome.rating, this.stats.combo);
-    this.onStatsUpdate({ ...this.stats });
+    this.emitStatsThrottled();
   }
 
   private registerMiss(dir: NoteDirection): void {
@@ -2187,28 +2719,38 @@ export class FnfGameLoop {
     this.stats.accuracy = computeAccuracy(this.stats);
     this.stats.rank = computeRank(this.stats.accuracy, this.stats.misses);
 
-    this.audio.duckPlayerVocals(450);
+    if (!this.chart?.yourMixMode) {
+      this.audio.duckPlayerVocals(450);
+    }
     const missKey = `miss${1 + (Math.floor(Math.random() * 3) % 3)}`;
     this.audio.playSfx(missKey, 0.35);
     const playerActor = this.settings.playAsOpponent ? this.oppChar : this.bfChar;
     this.triggerCharacterAnim(playerActor, MISS_ANIMS[dir], 420);
-    this.onStatsUpdate({ ...this.stats });
+    this.emitStatsThrottled();
   }
 
   private getModchartOffset(laneIdx: number, isPlayer: boolean, effectiveTimeMs: number): { dx: number; dy: number } {
+    let dx = 0;
+    let dy = 0;
     const preset = this.settings.modchartPreset;
-    if (!preset || preset === 'none') return { dx: 0, dy: 0 };
-    const phase = effectiveTimeMs * 0.0055 + laneIdx * 0.75 + (isPlayer ? 0 : Math.PI);
-    if (preset === 'wave') {
-      return { dx: 0, dy: Math.sin(phase) * 18 };
+    if (preset && preset !== 'none') {
+      const phase = effectiveTimeMs * 0.0055 + laneIdx * 0.75 + (isPlayer ? 0 : Math.PI);
+      if (preset === 'wave') {
+        dy += Math.sin(phase) * 18;
+      } else if (preset === 'bounce') {
+        dx += Math.cos(phase * 0.5) * 8;
+        dy += -Math.abs(Math.sin(phase * 1.1)) * 22;
+      } else {
+        dx += Math.sin(phase * 0.9) * 16;
+        dy += Math.cos(phase * 1.15) * 14;
+      }
     }
-    if (preset === 'bounce') {
-      return { dx: Math.cos(phase * 0.5) * 8, dy: -Math.abs(Math.sin(phase * 1.1)) * 22 };
+    if (this.brokenFlyingNotes) {
+      const gPhase = effectiveTimeMs * 0.025 + laneIdx * 1.45 + (isPlayer ? 0.5 : 0);
+      dx += Math.sin(gPhase) * 14;
+      dy += Math.cos(gPhase * 0.8) * 7;
     }
-    return {
-      dx: Math.sin(phase * 0.9) * 16,
-      dy: Math.cos(phase * 1.15) * 14,
-    };
+    return { dx, dy };
   }
 
   private getPlayerLaneCenterX(laneIdx: number): number {
@@ -2293,6 +2835,19 @@ export class FnfGameLoop {
 
     type DrawItem = { zIndex: number; draw: () => void };
     const queue: DrawItem[] = [];
+
+    if (this.chart?.yourMixMode && this.yourMixBgFrames.length > 0) {
+      this.yourMixBgCursor = (this.yourMixBgCursor + 1) % this.yourMixBgFrames.length;
+      const bgCanvas = this.yourMixBgFrames[this.yourMixBgCursor];
+      queue.push({
+        zIndex: 50,
+        draw: () => {
+          ctx.drawImage(bgCanvas, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          ctx.fillStyle = 'rgba(70, 0, 10, 0.22)';
+          ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+        },
+      });
+    }
 
     for (const prop of this.stage.config.props || []) {
       const isRosesFreaks =
@@ -2577,7 +3132,11 @@ export class FnfGameLoop {
     // Spaghetti (`sserafim`) perspectiveFloor & drifting dust clouds + dark scrim
     if (this.stage.id === 'sserafim') {
       const floorImg = this.stage.extraImages?.get('floor');
-      if (floorImg) {
+      const scaledMap = (this.stage as unknown as {
+        scaled?: Map<string, { canvas: HTMLCanvasElement; origW: number; origH: number }>;
+      })?.scaled;
+      const scaledFloor = scaledMap?.get('__extra_floor');
+      if (floorImg || scaledFloor) {
         queue.push({
           zIndex: 11,
           draw: () => {
@@ -2585,7 +3144,7 @@ export class FnfGameLoop {
             ctx.translate(VIRTUAL_WIDTH * 0.5, VIRTUAL_HEIGHT * 0.5);
             ctx.scale(camZ, camZ);
             ctx.translate(-1850 - camScrollX - VIRTUAL_WIDTH * 0.5, 415 - camScrollY - VIRTUAL_HEIGHT * 0.5);
-            ctx.drawImage(floorImg, 0, 0, 3800, 650);
+            ctx.drawImage(scaledFloor ? scaledFloor.canvas : floorImg!, 0, 0, 3800, 650);
             ctx.restore();
           },
         });
@@ -2915,12 +3474,13 @@ export class FnfGameLoop {
     const lipsyncMain = this.stage.extraAnimateProps?.get('lipsync') || null;
     const lipsyncYunjin = this.stage.extraAnimateProps?.get('lipsyncYunjin') || lipsyncMain;
     const lipsyncFrame = Math.floor((Math.max(0, this.songTimeMs) / 1000) * 24) % 4103;
-    const getSserafimMouth = (idx: number, rt: CharacterRuntime) => {
+    const getSserafimMouth = (idx: number, rt: CharacterRuntime): AnimateMouthOverlay | null => {
       if (this.stage?.id !== 'sserafim') return null;
+      if (idx === 5) return null; // GF has 'gf mouth' only
       const singing = Boolean(this.sserafimSinging[idx]) || rt.holdTimerMs > 0;
       if (!singing) return null;
       const la = idx === 0 ? lipsyncYunjin : lipsyncMain;
-      return la ? { atlas: la, frameIdx: lipsyncFrame } : null;
+      return la ? { atlas: la, frameIdx: lipsyncFrame, flipX: idx === 1 || idx === 4 } : null;
     };
 
     const isTutorialSameGf =
@@ -2949,7 +3509,7 @@ export class FnfGameLoop {
             shakeX,
             shakeY,
             chars.gf.angle,
-            getSserafimMouth(5, this.gfChar)
+            null
           );
         },
       });
@@ -2959,7 +3519,7 @@ export class FnfGameLoop {
     if (this.stage.id === 'sserafim') {
       if (this.yunjinChar.loaded && this.sserafimVisible[0]) {
         queue.push({
-          zIndex: 315,
+          zIndex: 1000,
           draw: () =>
             this.drawWorldCharacter(
               ctx,
@@ -2980,7 +3540,7 @@ export class FnfGameLoop {
       }
       if (this.chaewonChar.loaded && this.sserafimVisible[2]) {
         queue.push({
-          zIndex: 305,
+          zIndex: 1001,
           draw: () =>
             this.drawWorldCharacter(
               ctx,
@@ -3001,7 +3561,7 @@ export class FnfGameLoop {
       }
       if (this.eunchaeChar.loaded && this.sserafimVisible[3]) {
         queue.push({
-          zIndex: 320,
+          zIndex: 1002,
           draw: () =>
             this.drawWorldCharacter(
               ctx,
@@ -3023,7 +3583,7 @@ export class FnfGameLoop {
     }
 
     const oppRenderSlot = isTutorialSameGf ? chars.gf : chars.dad;
-    if (this.stage.id !== 'sserafim' || this.sserafimVisible[1]) {
+    if ((this.stage.id !== 'sserafim' || this.sserafimVisible[1]) && !(this.stage.id === 'babsBackyard' && this.babsHidden)) {
       const oppRuntime: CharacterRuntime =
         this.stage.id === 'bendyChase' && this.nmDarkMode && this.stage.extraChars?.get('bendyDark')
           ? { ...this.oppChar, loaded: this.stage.extraChars.get('bendyDark')! }
@@ -3257,6 +3817,29 @@ export class FnfGameLoop {
       ctx.fillStyle = `rgba(235, 244, 255, ${this.lightningFlashAlpha.toFixed(3)})`;
       ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
     }
+
+    if (this.soniFade && !this.soniFade.applyToHud && this.soniFade.color !== 'transparent') {
+      const p = Math.max(0, Math.min(1, this.soniFade.elapsedMs / Math.max(1, this.soniFade.durationMs)));
+      const a = this.soniFade.fadeIn ? 1 - p : p;
+      if (a > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = this.soniFade.color;
+        ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+        ctx.restore();
+      }
+    }
+    if (this.soniFlash && !this.soniFlash.applyToHud && this.soniFlash.color !== 'transparent') {
+      const p = Math.max(0, Math.min(1, this.soniFlash.elapsedMs / Math.max(1, this.soniFlash.durationMs)));
+      const a = 1 - p;
+      if (a > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = this.soniFlash.color;
+        ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+        ctx.restore();
+      }
+    }
   }
 
   private drawRandomSpriteCentered(
@@ -3316,7 +3899,7 @@ export class FnfGameLoop {
     shakeX = 0,
     shakeY = 0,
     angleDeg?: number,
-    mouthOverlay?: { atlas: AnimateAtlasAsset; frameIdx: number } | null
+    mouthOverlay?: AnimateMouthOverlay | null
   ): void {
     const loaded = runtime.loaded;
     if (!loaded) return;
@@ -3351,7 +3934,21 @@ export class FnfGameLoop {
     const charScale = (loaded.config.scale ?? 1) * (stageCharScale ?? 1);
     const flip = shouldFlipCharacter(isPlayerSlot, loaded.config.flipX) ? -1 : 1;
 
-    if (loaded.type === 'animateatlas' && loaded.animateAtlas) {
+    if (loaded.id === 'bf-yourmix') {
+      const now = performance.now();
+      ctx.translate(Math.sin(now * 0.085) * 4.5, Math.cos(now * 0.11) * 2.5);
+    }
+
+    if (loaded.type === 'image' && loaded.staticImage) {
+      const img = loaded.staticImage;
+      const hoverY = Math.sin(this.songTimeMs * 0.0045) * 14;
+      const singPulse = runtime.holdTimerMs > 0 ? 1.07 : 1.0;
+      const w = img.width * charScale * singPulse;
+      const h = img.height * charScale * singPulse;
+      ctx.translate(0, hoverY);
+      ctx.scale(flip, 1);
+      ctx.drawImage(img, -w * 0.5, -h, w, h);
+    } else if (loaded.type === 'animateatlas' && loaded.animateAtlas) {
       const atlas = loaded.animateAtlas;
       const prefix = animDef?.prefix || 'Idle';
       const clip = atlas.clips.get(prefix) || [...atlas.clips.values()][0];
@@ -3535,6 +4132,44 @@ export class FnfGameLoop {
       return 'arrowRIGHT';
     };
 
+    // 0. SoniBuild36 Your Mix hyper-dense 5,484,094,245-key micro-receptor strip
+    if (this.chart?.yourMixMode) {
+      const renderMicroKeyRail = (baseX: number, timers: number[], isPlayerRail: boolean) => {
+        const railW = Math.max(220, (this.activeKeyCount - 1) * metrics.spacing + 42);
+        const startX = baseX - 21;
+        const barCount = 88;
+        const stepW = railW / barCount;
+        ctx.save();
+        ctx.fillStyle = 'rgba(18, 2, 8, 0.72)';
+        ctx.fillRect(startX - 4, receptorY - 19, railW + 8, 38);
+        ctx.strokeStyle = 'rgba(220, 38, 38, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(startX - 4, receptorY - 19, railW + 8, 38);
+
+        for (let b = 0; b < barCount; b++) {
+          const mappedLane = Math.min(this.activeKeyCount - 1, Math.floor((b / barCount) * this.activeKeyCount));
+          const active = timers[mappedLane] > 0 || (isPlayerRail && this.heldDirs[mappedLane]);
+          ctx.fillStyle = active ? '#ff2a4d' : b % 2 === 0 ? 'rgba(239, 68, 68, 0.32)' : 'rgba(127, 29, 29, 0.42)';
+          ctx.fillRect(startX + b * stepW, receptorY - (active ? 16 : 11), Math.max(1.4, stepW * 0.62), active ? 32 : 22);
+        }
+
+        ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#fca5a5';
+        ctx.textAlign = 'center';
+        ctx.fillText(
+          `${this.chart?.displayKeysCount || '5,484,094,245'} KEYS`,
+          startX + railW * 0.5,
+          this.settings.downscroll ? receptorY + 32 : receptorY - 25
+        );
+        ctx.restore();
+      };
+
+      if (!this.settings.middlescroll) {
+        renderMicroKeyRail(this.getOpponentLaneCenterX(0), this.oppConfirmTimers, false);
+      }
+      renderMicroKeyRail(this.getPlayerLaneCenterX(0), this.playerConfirmTimers, true);
+    }
+
     // 1. Draw Receptors (Opponent + Player) for 1K .. 20K
     if (notesAtlas) {
       if (!this.settings.middlescroll) {
@@ -3577,7 +4212,8 @@ export class FnfGameLoop {
           if (frame) {
             ctx.save();
             ctx.globalAlpha = 0.85;
-            if (hue && timer > 0) ctx.filter = `hue-rotate(${hue}deg)`;
+            if (this.soniBlueReceptorsMs > 0) ctx.filter = 'hue-rotate(195deg) saturate(2.4)';
+            else if (hue && timer > 0) ctx.filter = `hue-rotate(${hue}deg)`;
             drawSparrowFrame(ctx, notesAtlas.image, frame, x, y, noteScale, noteScale, 'center');
             ctx.restore();
           }
@@ -3607,7 +4243,8 @@ export class FnfGameLoop {
           const frame = frames[0];
           if (frame) {
             ctx.save();
-            if (hue && (confirmTimer > 0 || held)) ctx.filter = `hue-rotate(${hue}deg)`;
+            if (this.soniBlueReceptorsMs > 0) ctx.filter = 'hue-rotate(195deg) saturate(2.4)';
+            else if (hue && (confirmTimer > 0 || held)) ctx.filter = `hue-rotate(${hue}deg)`;
             drawSparrowFrame(ctx, ekAtlas.image, frame, x, y, noteScale, noteScale, 'center', ekAtlas.sheetScale);
             ctx.restore();
             continue;
@@ -3635,27 +4272,31 @@ export class FnfGameLoop {
         const frame = frames[0];
         if (frame) {
           ctx.save();
-          if (hue && (confirmTimer > 0 || held)) ctx.filter = `hue-rotate(${hue}deg)`;
+          if (this.soniBlueReceptorsMs > 0) ctx.filter = 'hue-rotate(195deg) saturate(2.4)';
+          else if (hue && (confirmTimer > 0 || held)) ctx.filter = `hue-rotate(${hue}deg)`;
           drawSparrowFrame(ctx, notesAtlas.image, frame, x, y, noteScale, noteScale, 'center');
           ctx.restore();
         }
       }
     }
 
-    // 2. Draw Incoming Notes + Sustain Trails
-    const speed =
-      this.settings.scrollSpeedOverride > 0
-        ? this.settings.scrollSpeedOverride
-        : this.chart?.scrollSpeed || 1.6;
-    const pxPerMs = 0.45 * speed;
+    // 2. Draw Incoming Notes + Sustain Trails (per-strumline ScrollSpeed support)
+    const speedOverride = this.settings.scrollSpeedOverride;
+    const playerSpeed = speedOverride > 0 ? speedOverride : this.playerScrollSpeed;
+    const oppSpeed = speedOverride > 0 ? speedOverride : this.opponentScrollSpeed;
     const scrollSign = this.settings.downscroll ? -1 : 1;
 
     if (notesAtlas) {
+      const nowPerf = performance.now();
       for (let i = 0; i < this.notes.length; i++) {
         const note = this.notes[i];
         if (note.sustainCompleted) continue;
         if (note.hit && note.sustainLengthMs <= 0) continue;
         if (this.settings.middlescroll && !note.isPlayer) continue;
+
+        const pxPerMs = 0.45 * (note.isPlayer ? playerSpeed : oppSpeed);
+        // Hyper-speed notes (999999x) travel faster than light across screen -> completely invisible
+        if (pxPerMs >= 1000) continue;
 
         const localLane = Math.max(
           0,
@@ -3754,11 +4395,18 @@ export class FnfGameLoop {
           }
         }
 
-        // Draw Note Head (Randomizer Any-Sprite Override, 1K..20K EK Skin, Center Diamond & Special Note Mechanics)
+        // Draw Note Head (Your Mix red-tinted shaking random sprites, Randomizer override, EK, & Mechanics)
         if (!note.hit) {
           ctx.save();
           ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 1 : 0.88;
-          if (this.randomNoteSprite && this.chart?.songId === 'randomizer-mix') {
+          if (this.chart?.yourMixMode && this.yourMixRedNotes.length > 0) {
+            const hash = Math.abs(Math.round(note.timeMs * 0.13) + note.lane * 31 + i * 7);
+            const redSprite = this.yourMixRedNotes[hash % this.yourMixRedNotes.length];
+            const shakeDx = Math.sin(nowPerf * 0.095 + hash) * 5.2;
+            const shakeDy = Math.cos(nowPerf * 0.115 + hash * 1.3) * 5.2;
+            const sz = 108 * noteScale;
+            ctx.drawImage(redSprite, laneX + shakeDx - sz * 0.5, headY + shakeDy - sz * 0.5, sz, sz);
+          } else if (this.randomNoteSprite && this.chart?.songId === 'randomizer-mix') {
             const box = 112 * noteScale;
             if (hue) ctx.filter = `hue-rotate(${hue}deg)`;
             this.drawRandomSpriteCentered(ctx, this.randomNoteSprite, laneX, headY, box, box);
@@ -4029,10 +4677,93 @@ export class FnfGameLoop {
       }
     }
 
+    // 10. SoniBuild36 HUD Fade / Flash, S1TitleCard Intro & Full-Screen Jumpscare
+    if (this.soniFade && this.soniFade.applyToHud && this.soniFade.color !== 'transparent') {
+      const p = Math.max(0, Math.min(1, this.soniFade.elapsedMs / Math.max(1, this.soniFade.durationMs)));
+      const a = this.soniFade.fadeIn ? 1 - p : p;
+      if (a > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = this.soniFade.color;
+        ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+        ctx.restore();
+      }
+    }
+    if (this.soniFlash && this.soniFlash.applyToHud && this.soniFlash.color !== 'transparent') {
+      const p = Math.max(0, Math.min(1, this.soniFlash.elapsedMs / Math.max(1, this.soniFlash.durationMs)));
+      const a = 1 - p;
+      if (a > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = a;
+        ctx.fillStyle = this.soniFlash.color;
+        ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+        ctx.restore();
+      }
+    }
+
+    if (this.s1CardElapsedMs >= 0 && this.stage) {
+      const eSec = this.s1CardElapsedMs / 1000;
+      const t = Math.max(0, Math.min(1, (eSec - 0.2) / 0.3));
+      const a = Math.max(0, Math.min(1, (eSec - 0.35) / 0.28));
+      const u = Math.max(0, Math.min(1, (eSec - 2.35) / 0.25));
+      const f = Math.max(0, Math.min(1, (eSec - 1.73) / 0.53));
+      const backAlpha = Math.max(0, 1 - f);
+
+      ctx.save();
+      if (backAlpha > 0.01) {
+        ctx.fillStyle = `rgba(0, 0, 0, ${backAlpha.toFixed(3)})`;
+        ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+      }
+
+      const circleImg = this.stage.extraImages?.get('s1ZoneCircle');
+      const weekImg = this.stage.extraImages?.get('s1Week');
+      const actImg = this.stage.extraImages?.get('s1Act1');
+
+      if (circleImg && circleImg.width > 0) {
+        const w = (VIRTUAL_WIDTH * 286) / 1314;
+        const h = w * (circleImg.height / circleImg.width);
+        const cxTarget = (VIRTUAL_WIDTH * 654) / 1314;
+        const cx = VIRTUAL_WIDTH + (cxTarget - VIRTUAL_WIDTH) * t + (VIRTUAL_WIDTH - cxTarget) * u;
+        const cy = (VIRTUAL_HEIGHT * 222) / 682;
+        ctx.drawImage(circleImg, cx, cy, w, h);
+      }
+      if (weekImg && weekImg.width > 0) {
+        const w = (VIRTUAL_WIDTH * 300) / 1314;
+        const h = w * (weekImg.height / weekImg.width);
+        const txTarget = (VIRTUAL_WIDTH * 351) / 1314;
+        const tx = -w + (txTarget + w) * t - (txTarget + w) * u;
+        const ty = (VIRTUAL_HEIGHT * 301) / 682;
+        ctx.drawImage(weekImg, tx, ty, w, h);
+      }
+      if (actImg && actImg.width > 0) {
+        const w = Math.max(2, VIRTUAL_WIDTH / 1314);
+        const h = w * (actImg.height / actImg.width);
+        const axTarget = VIRTUAL_WIDTH * 0.67 - w * 0.5;
+        const ax = VIRTUAL_WIDTH + (axTarget - VIRTUAL_WIDTH) * a + (VIRTUAL_WIDTH - axTarget) * u;
+        ctx.drawImage(actImg, ax, 0, w, h);
+      }
+      ctx.restore();
+    }
+
+    if (this.soniJumpscareMs >= 0 && this.stage) {
+      const jAtlas = this.stage.extraAtlases?.get('javiergrito');
+      if (jAtlas) {
+        const frames = getFramesByPrefix(jAtlas.frames, 'Screamer');
+        if (frames.length > 0) {
+          const fi = Math.min(frames.length - 1, Math.floor((this.soniJumpscareMs / 1000) * 50));
+          const fr = frames[fi];
+          ctx.save();
+          ctx.drawImage(jAtlas.image, fr.x, fr.y, fr.width, fr.height, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          ctx.restore();
+        }
+      }
+    }
+
     ctx.restore();
   }
 
   private renderHealthBar(ctx: CanvasRenderingContext2D): void {
+    if (this.healthBarHidden) return;
     const barY = this.settings.downscroll ? 62 : VIRTUAL_HEIGHT - 68;
     const barW = 594;
     const barH = 16;
@@ -4084,14 +4815,15 @@ export class FnfGameLoop {
     isLosing: boolean,
     flipX: boolean
   ): void {
-    const frameW = Math.min(150, img.width);
+    const hasTwoFrames = img.width >= img.height * 1.6;
+    const frameW = hasTwoFrames ? img.width / 2 : img.width;
     const frameH = img.height;
-    const hasTwoFrames = img.width >= 300;
-    const srcX = hasTwoFrames && isLosing ? 150 : 0;
+    const srcX = hasTwoFrames && isLosing ? frameW : 0;
+    const normScale = Math.min(1, 130 / Math.max(1, frameW, frameH)) * scale;
 
     ctx.save();
     ctx.translate(cx, cy);
-    ctx.scale(flipX ? -scale : scale, scale);
+    ctx.scale(flipX ? -normScale : normScale, normScale);
     ctx.drawImage(img, srcX, 0, frameW, frameH, -frameW * 0.5, -frameH * 0.5, frameW, frameH);
     ctx.restore();
   }

@@ -87,6 +87,11 @@ export interface ParsedChart {
   randomBgSpriteUrl?: string;
   randomNoteSpriteUrl?: string;
   randomCharSprites?: { bf?: string; dad?: string; gf?: string };
+  yourMixMode?: boolean;
+  displayKeysCount?: string;
+  displayBpm?: string;
+  displayScrollSpeed?: string;
+  displayNotesCount?: string;
 }
 
 export interface GithubModSource {
@@ -106,6 +111,8 @@ export interface GithubModSource {
 
 export interface LocalModSource {
   baseUrl: string;
+  format?: 'legacy' | 'vslice';
+  metadataPath?: string;
   chartPath: string;
   instPath: string;
   voicesPath?: string;
@@ -193,6 +200,12 @@ export interface PlayStats {
   cupCardPct?: number;
   cupAttackActive?: boolean;
   utModeActive?: boolean;
+  yourMixDisplay?: {
+    keys?: string;
+    bpm: string;
+    speed: string;
+    notes: string;
+  };
 }
 
 export interface SubTextureFrame {
@@ -222,7 +235,7 @@ export interface CharacterAnimationDef {
 export interface CharacterConfig {
   version?: string;
   name: string;
-  renderType?: 'sparrow' | 'animateatlas' | 'multianimateatlas' | 'multisparrow' | 'packer';
+  renderType?: 'sparrow' | 'animateatlas' | 'multianimateatlas' | 'multisparrow' | 'packer' | 'image';
   assetPath: string;
   flipX?: boolean;
   isPixel?: boolean;

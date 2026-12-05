@@ -227,7 +227,11 @@ export function TitleScreen({
               </>
             )}
             <span aria-hidden="true">·</span>
-            <span className="text-[#f9cf51] font-mono-num font-bold">{keyCount}K</span>
+            <span className="text-[#f9cf51] font-mono-num font-bold">
+              {selectedSong.id === 'sonibuild36' && selectedVariation === 'your'
+                ? '5,484,094,245K'
+                : `${keyCount}K`}
+            </span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 sm:gap-3">

@@ -513,10 +513,10 @@ export function computeCameraFocusTarget(params: {
   }
 
   if (stageId === 'sserafim') {
-    const baseMidX = 240;
-    const baseMidY = 235;
-    const panX = target === 'dad' ? -260 : target === 'bf' ? 320 : 0;
-    const panY = target === 'bf' ? 60 : 0;
+    const baseMidX = 460;
+    const baseMidY = 290;
+    const panX = target === 'dad' ? -180 : target === 'bf' ? 240 : 0;
+    const panY = target === 'bf' ? 45 : 0;
     return { x: baseMidX + panX, y: baseMidY + panY };
   }
 
@@ -744,5 +744,323 @@ export function isHazardMineKind(kind?: string): boolean {
   if (!kind) return false;
   const k = kind.toLowerCase();
   return k === 'hurt' || k === 'mine' || k === 'blue_bone' || k.includes('mine');
+}
+
+/**
+ * Computes the adaptive frame render cooldown (ms) so software-rendered automation stays responsive
+ * without blocking headless screenshot/video RPCs while keeping normal browser play smooth at 60fps.
+ */
+export function computeRenderCooldownMs(renderMs: number, isAutomated: boolean): number {
+  if (isAutomated) {
+    return Math.max(90, Math.min(260, renderMs * 2));
+  }
+  return renderMs > 12 ? Math.min(32, Math.round(renderMs * 1.4)) : 0;
+}
+
+/**
+ * Resolves a ScrollSpeed event target value cleanly (multiplicative when `absolute === false`).
+ */
+export function computeStrumlineScrollSpeed(
+  baseSpeed: number,
+  eventScroll: number,
+  absolute = false
+): number {
+  const safeEvent = Number.isFinite(eventScroll) ? eventScroll : 1;
+  const safeBase = Number.isFinite(baseSpeed) && baseSpeed > 0 ? baseSpeed : 1.6;
+  const raw = absolute ? safeEvent : safeBase * safeEvent;
+  return Math.max(0.2, Math.min(20, Number(raw.toFixed(4))));
+}
+
+/**
+ * Generates an intensely overcharted, multi-key (default 20K) deterministic zero-lag chart
+ * strictly synced to BF & Javier/Carlos real vocal timestamps and sustain durations.
+ * Produces zero notes during silent intro/rests and never exceeds smooth frame budgets.
+ */
+export function generateSoniYourMixNotes(
+  sourceNotesOrDuration: ChartNote[] | number,
+  maybeDurationMs?: number,
+  rawKeyCount: KeyCount = MAX_KEY_COUNT
+): ChartNote[] {
+  const sourceNotes = Array.isArray(sourceNotesOrDuration) ? sourceNotesOrDuration : [];
+  const rawDur = Array.isArray(sourceNotesOrDuration)
+    ? (maybeDurationMs ?? 185000)
+    : sourceNotesOrDuration;
+  const safeDur = Math.max(30000, Math.min(360000, Number.isFinite(rawDur) ? rawDur : 185000));
+  const kc = clampKeyCount(rawKeyCount);
+  const dirs = buildMultiKeyDirections(kc);
+  const notes: ChartNote[] = [];
+  const playerOccupied = new Map<number, number[]>(); // lane -> sorted timestamps (approx bucket check)
+
+  const markPlayerLane = (lane: number, t: number) => {
+    let arr = playerOccupied.get(lane);
+    if (!arr) {
+      arr = [];
+      playerOccupied.set(lane, arr);
+    }
+    arr.push(t);
+  };
+
+  const buildSideOverchart = (sideNotes: ChartNote[], isPlayer: boolean) => {
+    if (sideNotes.length === 0) return;
+    const sorted = [...sideNotes]
+      .filter((n) => !isHazardMineKind(n.kind) && n.timeMs >= 0 && n.timeMs <= safeDur)
+      .sort((a, b) => a.timeMs - b.timeMs || a.lane - b.lane);
+
+    // Group near-simultaneous chart chords (<= 14ms apart) into single vocal onset anchors
+    const anchors: Array<{ timeMs: number; sustainMs: number; dir: NoteDirection; chordWeight: number }> = [];
+    for (const sn of sorted) {
+      const prev = anchors[anchors.length - 1];
+      if (prev && Math.abs(sn.timeMs - prev.timeMs) <= 14) {
+        prev.sustainMs = Math.max(prev.sustainMs, sn.sustainLengthMs || 0);
+        prev.chordWeight = Math.min(4, prev.chordWeight + 1);
+      } else {
+        anchors.push({
+          timeMs: sn.timeMs,
+          sustainMs: sn.sustainLengthMs || 0,
+          dir: sn.direction,
+          chordWeight: 1,
+        });
+      }
+    }
+
+    const prefix = isPlayer ? 'ym-p' : 'ym-o';
+    const maxNotesForSide = 7800;
+    let sideCount = 0;
+    let sweepCursor = isPlayer ? 0 : Math.floor(kc * 0.5);
+
+    for (let aIdx = 0; aIdx < anchors.length && sideCount < maxNotesForSide; aIdx++) {
+      const cur = anchors[aIdx];
+      const next = anchors[aIdx + 1];
+      const nextT = next ? next.timeMs : Math.min(safeDur - 400, cur.timeMs + Math.max(160, cur.sustainMs));
+      const gapToNext = Math.max(0, nextT - cur.timeMs);
+
+      // Keep strictly inside singing envelope: sustain duration, rapid sung phrase (<=230ms gap), or crisp staccato tail
+      const hasSustain = cur.sustainMs > 25;
+      const phraseEnd = hasSustain
+        ? Math.min(cur.timeMs + cur.sustainMs, nextT - 16)
+        : gapToNext <= 230
+          ? nextT - 14
+          : Math.min(cur.timeMs + 72, nextT - 16);
+
+      const spanEnd = Math.max(cur.timeMs, phraseEnd);
+      const stepMs = hasSustain ? 26 : gapToNext <= 150 ? 28 : 30;
+
+      // Exact vocal onset: dense multi-lane chord across active keyCount
+      const onsetChordSize = Math.min(kc, Math.max(2, Math.min(4, cur.chordWeight + (hasSustain ? 2 : 1))));
+      const baseAnchorLane = (cur.dir + (aIdx * 3)) % kc;
+      const usedAtOnset = new Set<number>();
+
+      for (let c = 0; c < onsetChordSize; c++) {
+        const localLane = (baseAnchorLane + c * Math.max(1, Math.floor(kc / onsetChordSize))) % kc;
+        if (usedAtOnset.has(localLane)) continue;
+        usedAtOnset.add(localLane);
+        const dir = dirs[localLane] ?? cur.dir;
+        const lane = isPlayer ? localLane : kc + localLane;
+        const t = Math.round(cur.timeMs);
+        notes.push({
+          id: `${prefix}-on-${aIdx}-${c}-${t}-${lane}`,
+          timeMs: t,
+          lane,
+          direction: dir,
+          isPlayer,
+          sustainLengthMs: 0,
+          kind: 'normal',
+          hit: false,
+          missed: false,
+          sustainProgressMs: 0,
+          holding: false,
+          sustainCompleted: false,
+        });
+        if (isPlayer) markPlayerLane(localLane, t);
+        sideCount++;
+      }
+
+      // Overcharted trill / staircase stream STRICTLY within active singing [t + stepMs .. spanEnd]
+      let subIdx = 0;
+      for (let subT = cur.timeMs + stepMs; subT <= spanEnd && sideCount < maxNotesForSide; subT += stepMs) {
+        const t = Math.round(subT);
+        const primaryLocal = (sweepCursor + subIdx) % kc;
+        const pairCount = hasSustain && subIdx % 2 === 0 && kc >= 8 ? 2 : 1;
+        for (let p = 0; p < pairCount; p++) {
+          const localLane = (primaryLocal + p * Math.max(1, Math.floor(kc / 2))) % kc;
+          const dir = dirs[localLane] ?? ((localLane % 4) as NoteDirection);
+          const lane = isPlayer ? localLane : kc + localLane;
+          notes.push({
+            id: `${prefix}-st-${aIdx}-${subIdx}-${p}-${t}-${lane}`,
+            timeMs: t,
+            lane,
+            direction: dir,
+            isPlayer,
+            sustainLengthMs: 0,
+            kind: 'normal',
+            hit: false,
+            missed: false,
+            sustainProgressMs: 0,
+            holding: false,
+            sustainCompleted: false,
+          });
+          if (isPlayer) markPlayerLane(localLane, t);
+          sideCount++;
+        }
+        subIdx++;
+      }
+      sweepCursor = (sweepCursor + Math.max(1, subIdx) + 1) % kc;
+    }
+  };
+
+  if (sourceNotes.length > 0) {
+    buildSideOverchart(
+      sourceNotes.filter((n) => n.isPlayer),
+      true
+    );
+    buildSideOverchart(
+      sourceNotes.filter((n) => !n.isPlayer),
+      false
+    );
+  } else {
+    // Fallback only if called with no source chart (unit-test safety)
+    const fallbackAnchors: ChartNote[] = [];
+    for (let t = 9600; t < safeDur - 2500; t += 300) {
+      const d = ((t / 300) % 4) as NoteDirection;
+      fallbackAnchors.push({
+        id: `fb-${t}`,
+        timeMs: t,
+        lane: d,
+        direction: d,
+        isPlayer: (t / 600) % 2 === 0,
+        sustainLengthMs: 120,
+        hit: false,
+        missed: false,
+        sustainProgressMs: 0,
+        holding: false,
+        sustainCompleted: false,
+      });
+    }
+    buildSideOverchart(
+      fallbackAnchors.filter((n) => n.isPlayer),
+      true
+    );
+    buildSideOverchart(
+      fallbackAnchors.filter((n) => !n.isPlayer),
+      false
+    );
+  }
+
+  // Insert sparse non-overlapping 'hurt' mines on player lanes during active BF vocal phrases
+  const playerNormals = notes.filter((n) => n.isPlayer);
+  let mineCount = 0;
+  for (let i = 0; i < playerNormals.length && mineCount < 480; i += 14) {
+    const ref = playerNormals[i];
+    const mineT = ref.timeMs + 14;
+    const candidateLane = (ref.lane + Math.max(1, Math.floor(kc * 0.45))) % kc;
+    const occ = playerOccupied.get(candidateLane);
+    let safe = true;
+    if (occ) {
+      for (let k = 0; k < occ.length; k++) {
+        if (Math.abs(occ[k] - mineT) < 85) {
+          safe = false;
+          break;
+        }
+      }
+    }
+    if (!safe) continue;
+    markPlayerLane(candidateLane, mineT);
+    notes.push({
+      id: `ym-hurt-${mineCount}-${mineT}-${candidateLane}`,
+      timeMs: mineT,
+      lane: candidateLane,
+      direction: dirs[candidateLane] ?? ((candidateLane % 4) as NoteDirection),
+      isPlayer: true,
+      sustainLengthMs: 0,
+      kind: 'hurt',
+      hit: false,
+      missed: false,
+      sustainProgressMs: 0,
+      holding: false,
+      sustainCompleted: false,
+    });
+    mineCount++;
+  }
+
+  return notes.sort((a, b) => a.timeMs - b.timeMs || a.lane - b.lane);
+}
+
+/**
+ * Reads genuine decoded Voices.ogg PCM RMS energy around each Your Mix vocal timestamp
+ * and adds extra multi-key chord harmonics where BF/Javier sing loudest (zero AI audio generation).
+ */
+export function boostYourMixWithVocalPcm(
+  notes: ChartNote[],
+  samples: Float32Array,
+  sampleRate: number,
+  rawKeyCount: KeyCount = MAX_KEY_COUNT
+): ChartNote[] {
+  if (!samples || samples.length === 0 || sampleRate <= 0 || notes.length === 0) return notes;
+  const kc = clampKeyCount(rawKeyCount);
+  if (kc < 4) return notes;
+  const dirs = buildMultiKeyDirections(kc);
+  const halfWin = Math.max(128, Math.floor(sampleRate * 0.02));
+  const boosted: ChartNote[] = [...notes];
+  const seen = new Set<string>(notes.map((n) => `${Math.round(n.timeMs)}:${n.lane}`));
+
+  // Walk unique vocal timestamps at ~60ms minimum spacing
+  let lastPlayerT = -999;
+  let lastOppT = -999;
+  const maxExtras = 3500;
+  let extrasAdded = 0;
+
+  for (let i = 0; i < notes.length && extrasAdded < maxExtras; i++) {
+    const n = notes[i];
+    if (isHazardMineKind(n.kind)) continue;
+    if (n.isPlayer) {
+      if (n.timeMs - lastPlayerT < 55) continue;
+      lastPlayerT = n.timeMs;
+    } else {
+      if (n.timeMs - lastOppT < 55) continue;
+      lastOppT = n.timeMs;
+    }
+
+    const centerSample = Math.floor((n.timeMs / 1000) * sampleRate);
+    if (centerSample < 0 || centerSample >= samples.length) continue;
+    const start = Math.max(0, centerSample - halfWin);
+    const end = Math.min(samples.length, centerSample + halfWin);
+    let sumSq = 0;
+    const stride = 4;
+    let count = 0;
+    for (let s = start; s < end; s += stride) {
+      const v = samples[s];
+      sumSq += v * v;
+      count++;
+    }
+    const rms = count > 0 ? Math.sqrt(sumSq / count) : 0;
+    if (rms < 0.065) continue;
+
+    const addCount = rms > 0.22 ? 3 : rms > 0.13 ? 2 : 1;
+    const baseLocal = n.isPlayer ? n.lane : Math.max(0, n.lane - kc);
+    for (let k = 1; k <= addCount && extrasAdded < maxExtras; k++) {
+      const localLane = (baseLocal + k * 3 + (n.timeMs % 5)) % kc;
+      const lane = n.isPlayer ? localLane : kc + localLane;
+      const key = `${Math.round(n.timeMs)}:${lane}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      boosted.push({
+        id: `${n.id}-pcm-${k}`,
+        timeMs: n.timeMs,
+        lane,
+        direction: dirs[localLane] ?? n.direction,
+        isPlayer: n.isPlayer,
+        sustainLengthMs: 0,
+        kind: 'normal',
+        hit: false,
+        missed: false,
+        sustainProgressMs: 0,
+        holding: false,
+        sustainCompleted: false,
+      });
+      extrasAdded++;
+    }
+  }
+
+  return boosted.sort((a, b) => a.timeMs - b.timeMs || a.lane - b.lane);
 }
 
