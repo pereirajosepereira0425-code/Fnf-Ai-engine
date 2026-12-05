@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { loadImage, loadSparrowAtlas, loadText, resolveFnfUrl } from '../engine/assetLoader';
 import { getFramesByPrefix } from '../engine/sparrowParser';
 import { drawSparrowFrame } from '../engine/sparrowRenderer';
+import { YOUR_MIX_MAX_DISPLAY_KEYS } from '../engine/inputUtils';
 import type { DifficultyId, KeyCount, SongCatalogEntry } from '../engine/types';
 import { SlidersHorizontal, Music2, Grid3X3, Play } from 'lucide-react';
 
@@ -10,6 +11,7 @@ interface TitleScreenProps {
   selectedDifficulty: DifficultyId;
   selectedVariation: string;
   keyCount: KeyCount;
+  yourMixKeys?: number;
   onStartGame: () => void;
   onStartRandomizer: () => void;
   onOpenFreeplay: () => void;
@@ -24,6 +26,7 @@ export function TitleScreen({
   selectedDifficulty,
   selectedVariation,
   keyCount,
+  yourMixKeys = YOUR_MIX_MAX_DISPLAY_KEYS,
   onStartGame,
   onStartRandomizer,
   onOpenFreeplay,
@@ -229,7 +232,7 @@ export function TitleScreen({
             <span aria-hidden="true">·</span>
             <span className="text-[#f9cf51] font-mono-num font-bold">
               {selectedSong.id === 'sonibuild36' && selectedVariation === 'your'
-                ? '5,484,094,245K'
+                ? `${yourMixKeys.toLocaleString('en-US')}K`
                 : `${keyCount}K`}
             </span>
           </div>

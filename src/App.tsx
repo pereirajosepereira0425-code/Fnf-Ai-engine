@@ -10,7 +10,10 @@ import { TitleScreen } from './components/TitleScreen';
 import { loadSongData, resolveFnfUrl } from './engine/assetLoader';
 import { RhythmAudioEngine } from './engine/audioEngine';
 import { FnfGameLoop } from './engine/fnfGameLoop';
-import { resolveTargetKeyCount } from './engine/inputUtils';
+import {
+  resolveActiveKeyCountForChart,
+  YOUR_MIX_MAX_DISPLAY_KEYS,
+} from './engine/inputUtils';
 import { generateRandomizedMashup } from './engine/randomizer';
 import { SONGS_CATALOG } from './engine/songsCatalog';
 import type {
@@ -68,6 +71,7 @@ export default function App() {
   const [selectedSong, setSelectedSong] = useState<SongCatalogEntry>(SONGS_CATALOG[2]); // Bopeebo default
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyId>('normal');
   const [selectedVariation, setSelectedVariation] = useState<string>('default');
+  const [yourMixKeys, setYourMixKeys] = useState<number>(YOUR_MIX_MAX_DISPLAY_KEYS);
 
   const [stats, setStats] = useState<PlayStats>(INITIAL_STATS);
   const [activeChart, setActiveChart] = useState<ParsedChart | null>(null);
@@ -90,6 +94,7 @@ export default function App() {
   const gameStateRef = useRef<GameState>('title');
   const loadingSongRef = useRef<boolean>(false);
   const userKeyCountRef = useRef<KeyCount>(DEFAULT_SETTINGS.keyCount);
+  const yourMixKeysRef = useRef<number>(YOUR_MIX_MAX_DISPLAY_KEYS);
 
   if (!audioRef.current) {
     audioRef.current = new RhythmAudioEngine();
@@ -177,9 +182,9 @@ export default function App() {
       try {
         const chart =
           customParsedChart ||
-          (await loadSongData(song.id, difficulty, variation, song));
+          (await loadSongData(song.id, difficulty, variation, song, yourMixKeysRef.current));
         setActiveChart(chart);
-        const kc: KeyCount = resolveTargetKeyCount(chart.keyCount, userKeyCountRef.current);
+        const kc: KeyCount = resolveActiveKeyCountForChart(chart, userKeyCountRef.current);
         setSettings((prev) => {
           const next = { ...prev, keyCount: kc };
           loopRef.current?.updateSettings(next);
@@ -329,7 +334,13 @@ export default function App() {
     try {
       const chartToEdit =
         activeChart ||
-        (await loadSongData(selectedSong.id, selectedDifficulty, selectedVariation, selectedSong));
+        (await loadSongData(
+          selectedSong.id,
+          selectedDifficulty,
+          selectedVariation,
+          selectedSong,
+          yourMixKeysRef.current
+        ));
       setActiveChart(chartToEdit);
       setShowEditor(true);
     } catch (err) {
@@ -404,7 +415,7 @@ export default function App() {
       ? SONGS_CATALOG[currentIdx + 1]
       : undefined;
 
-  const activeKeyCount: KeyCount = resolveTargetKeyCount(activeChart?.keyCount, settings.keyCount);
+  const activeKeyCount: KeyCount = resolveActiveKeyCountForChart(activeChart, settings.keyCount);
 
   return (
     <main className="w-full h-full relative overflow-hidden bg-[#0e0b16]">
@@ -414,6 +425,7 @@ export default function App() {
           selectedDifficulty={selectedDifficulty}
           selectedVariation={selectedVariation}
           keyCount={settings.keyCount}
+          yourMixKeys={yourMixKeys}
           onStartGame={() =>
             startSongWithOptionalCutscene(selectedSong, selectedDifficulty, selectedVariation)
           }
@@ -482,6 +494,7 @@ export default function App() {
         <PauseModal
           songName={activeChart?.songName || selectedSong.name}
           difficulty={activeChart?.difficulty || selectedDifficulty}
+          yourMixDisplayKeys={activeChart?.yourMixMode ? activeChart.displayKeysCount : undefined}
           settings={settings}
           onUpdateSettings={updateSettings}
           onResume={() => loopRef.current?.resume()}
@@ -539,7 +552,12 @@ export default function App() {
           selectedDifficulty={selectedDifficulty}
           selectedVariation={selectedVariation}
           keyCount={settings.keyCount}
+          yourMixKeys={yourMixKeys}
           onChangeKeyCount={(kc) => updateSettings({ ...settings, keyCount: kc })}
+          onChangeYourMixKeys={(keys) => {
+            yourMixKeysRef.current = keys;
+            setYourMixKeys(keys);
+          }}
           onSelectSong={(song, diff, vari) => {
             setSelectedSong(song);
             setSelectedDifficulty(diff);

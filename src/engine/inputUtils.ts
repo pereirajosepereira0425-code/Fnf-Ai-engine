@@ -9,11 +9,31 @@ export interface ContainedRect {
 
 export const MIN_KEY_COUNT = 1;
 export const MAX_KEY_COUNT = 20;
+export const YOUR_MIX_MIN_DISPLAY_KEYS = 21;
+export const YOUR_MIX_MAX_DISPLAY_KEYS = 5_484_094_245;
+export const YOUR_MIX_MAX_ENGINE_LANES = 128;
 
 export function clampKeyCount(raw: unknown): KeyCount {
   const n = Number(raw);
   if (!Number.isFinite(n)) return 4;
   return Math.max(MIN_KEY_COUNT, Math.min(MAX_KEY_COUNT, Math.round(n)));
+}
+
+export function clampYourMixDisplayKeys(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return YOUR_MIX_MAX_DISPLAY_KEYS;
+  return Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_MAX_DISPLAY_KEYS, Math.round(n)));
+}
+
+export function resolveYourMixEngineLanes(displayKeys: number): KeyCount {
+  const safe = clampYourMixDisplayKeys(displayKeys);
+  return Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_MAX_ENGINE_LANES, safe));
+}
+
+export function clampEngineKeyCount(raw: unknown): KeyCount {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 4;
+  return Math.max(MIN_KEY_COUNT, Math.min(YOUR_MIX_MAX_ENGINE_LANES, Math.round(n)));
 }
 
 export interface LaneVisualSpec {
@@ -72,7 +92,7 @@ const EK_PALETTE: Array<{ name: string; color: string; label: string; hue: numbe
 ];
 
 export function buildMultiKeyDirections(rawCount: KeyCount): NoteDirection[] {
-  const kc = clampKeyCount(rawCount);
+  const kc = clampEngineKeyCount(rawCount);
   if (kc === 4) return [0, 1, 2, 3];
   if (kc === 6) return [0, 2, 3, 0, 1, 3];
   if (kc === 7) return [0, 2, 3, 2, 0, 1, 3];
@@ -160,8 +180,23 @@ function codeToShortHint(code: string): string {
   return code;
 }
 
+const HYPER_KEY_CODES = [
+  'Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6', 'Digit7', 'Digit8', 'Digit9', 'Digit0',
+  'KeyQ', 'KeyW', 'KeyE', 'KeyR', 'KeyT', 'KeyY', 'KeyU', 'KeyI', 'KeyO', 'KeyP', 'BracketLeft', 'BracketRight',
+  'KeyA', 'KeyS', 'KeyD', 'KeyF', 'KeyG', 'KeyH', 'KeyJ', 'KeyK', 'KeyL', 'Semicolon',
+  'KeyZ', 'KeyX', 'KeyC', 'KeyV', 'KeyB', 'KeyN', 'KeyM', 'Comma', 'Period', 'Slash',
+  'Space', 'ArrowLeft', 'ArrowDown', 'ArrowUp', 'ArrowRight',
+];
+
 function getMultiKeyCodeGroups(kc: KeyCount): Array<string[]> {
   if (MULTI_KEY_CODES_BY_COUNT[kc]) return MULTI_KEY_CODES_BY_COUNT[kc];
+  if (kc > MAX_KEY_COUNT) {
+    const groups: Array<string[]> = Array.from({ length: kc }, () => []);
+    for (let i = 0; i < kc; i++) {
+      groups[i].push(HYPER_KEY_CODES[i % HYPER_KEY_CODES.length]);
+    }
+    return groups;
+  }
   const hasCenter = kc % 2 === 1;
   const sideCount = Math.floor(kc / 2);
   // Pick outer-to-inner from LEFT_ERGONOMIC_CODES (tail first so home row ASDF comes first on smaller counts)
@@ -184,10 +219,10 @@ export function shouldFlipCharacter(isPlayerSlot: boolean, configFlipX?: boolean
 }
 
 /**
- * Computes visual specs (sprite direction, EK skin color name, hue offset, label, key hint) for 1K..20K.
+ * Computes visual specs (sprite direction, EK skin color name, hue offset, label, key hint) for 1K..128K.
  */
 export function getKeyLaneSpecs(keyCount: KeyCount, preset: KeybindPreset = 'dfjk'): LaneVisualSpec[] {
-  const kc = clampKeyCount(keyCount);
+  const kc = clampEngineKeyCount(keyCount);
   const dirs = buildMultiKeyDirections(kc);
   const hints =
     kc === 4
@@ -223,7 +258,7 @@ export function getKeyLaneSpecs(keyCount: KeyCount, preset: KeybindPreset = 'dfj
  * Builds KeyboardEvent.code -> lane index (0..keyCount-1) lookup map.
  */
 export function buildKeyCodeMap(keyCount: KeyCount, preset: KeybindPreset): Record<string, number> {
-  const kc = clampKeyCount(keyCount);
+  const kc = clampEngineKeyCount(keyCount);
   const map: Record<string, number> = {};
   const groups = kc === 4 ? PRESET_4K_CODES[preset] : getMultiKeyCodeGroups(kc);
 
@@ -236,14 +271,37 @@ export function buildKeyCodeMap(keyCount: KeyCount, preset: KeybindPreset): Reco
 }
 
 /**
- * Computes strumline spacing, scale, and base X positions cleanly for any 1K..20K key count.
+ * Computes strumline spacing, scale, and base X positions cleanly for any 1K..128K key count.
  */
 export function getStrumlineMetrics(
   keyCount: KeyCount,
   virtualWidth: number,
   middlescroll: boolean
 ): StrumlineMetrics {
-  const kc = clampKeyCount(keyCount);
+  const kc = clampEngineKeyCount(keyCount);
+  if (kc > MAX_KEY_COUNT) {
+    if (middlescroll) {
+      const midSpan = 960;
+      const midSpacing = midSpan / Math.max(1, kc - 1);
+      const midScale = Math.max(0.06, Number((midSpacing / 70).toFixed(3)));
+      return {
+        spacing: midSpacing,
+        noteScale: midScale,
+        playerBaseX: (virtualWidth - midSpan) * 0.5,
+        opponentBaseX: 32,
+      };
+    }
+    const groupSpan = 520;
+    const margin = 32;
+    const spacing = groupSpan / Math.max(1, kc - 1);
+    const noteScale = Math.max(0.055, Number((spacing / 70).toFixed(3)));
+    return {
+      spacing,
+      noteScale,
+      playerBaseX: virtualWidth - margin - groupSpan,
+      opponentBaseX: margin,
+    };
+  }
   let spacing = 112;
   let noteScale = 0.68;
 
@@ -304,11 +362,11 @@ export function getStrumlineMetrics(
 }
 
 /**
- * Remaps / expands chart notes deterministically into any 1K..20K target key count,
+ * Remaps / expands chart notes deterministically into any 1K..128K target key count,
  * preserving native multi-key charts when compatible and spreading 4K charts across all lanes.
  */
 export function expandNotesToKeyCount(notes: ChartNote[], targetKeyCount: KeyCount): ChartNote[] {
-  const kc = clampKeyCount(targetKeyCount);
+  const kc = clampEngineKeyCount(targetKeyCount);
   if (kc === 4) {
     return notes.map((n) => ({
       ...n,
@@ -570,6 +628,20 @@ export function resolveTargetKeyCount(
 }
 
 /**
+ * Resolves the active lane count for gameplay, unlocking up to 128 real lanes exclusively
+ * when `yourMixMode` is active while leaving standard songs strictly on 1K..20K.
+ */
+export function resolveActiveKeyCountForChart(
+  chart: { keyCount?: KeyCount; yourMixMode?: boolean; yourMixKeyCount?: number } | null | undefined,
+  userKeyCount: KeyCount | undefined
+): KeyCount {
+  if (chart?.yourMixMode) {
+    return resolveYourMixEngineLanes(chart.yourMixKeyCount ?? YOUR_MIX_MAX_DISPLAY_KEYS);
+  }
+  return resolveTargetKeyCount(chart?.keyCount, userKeyCount);
+}
+
+/**
  * Computes sample-accurate playback time in ms compensating for pre-start buffer
  * and WebAudio output hardware latency so vocals and notes stay tightly aligned.
  */
@@ -779,14 +851,14 @@ export function computeStrumlineScrollSpeed(
 export function generateSoniYourMixNotes(
   sourceNotesOrDuration: ChartNote[] | number,
   maybeDurationMs?: number,
-  rawKeyCount: KeyCount = MAX_KEY_COUNT
+  rawKeyCount: KeyCount = YOUR_MIX_MAX_ENGINE_LANES
 ): ChartNote[] {
   const sourceNotes = Array.isArray(sourceNotesOrDuration) ? sourceNotesOrDuration : [];
   const rawDur = Array.isArray(sourceNotesOrDuration)
     ? (maybeDurationMs ?? 185000)
     : sourceNotesOrDuration;
   const safeDur = Math.max(30000, Math.min(360000, Number.isFinite(rawDur) ? rawDur : 185000));
-  const kc = clampKeyCount(rawKeyCount);
+  const kc = clampEngineKeyCount(rawKeyCount);
   const dirs = buildMultiKeyDirections(kc);
   const notes: ChartNote[] = [];
   const playerOccupied = new Map<number, number[]>(); // lane -> sorted timestamps (approx bucket check)
@@ -993,10 +1065,10 @@ export function boostYourMixWithVocalPcm(
   notes: ChartNote[],
   samples: Float32Array,
   sampleRate: number,
-  rawKeyCount: KeyCount = MAX_KEY_COUNT
+  rawKeyCount: KeyCount = YOUR_MIX_MAX_ENGINE_LANES
 ): ChartNote[] {
   if (!samples || samples.length === 0 || sampleRate <= 0 || notes.length === 0) return notes;
-  const kc = clampKeyCount(rawKeyCount);
+  const kc = clampEngineKeyCount(rawKeyCount);
   if (kc < 4) return notes;
   const dirs = buildMultiKeyDirections(kc);
   const halfWin = Math.max(128, Math.floor(sampleRate * 0.02));

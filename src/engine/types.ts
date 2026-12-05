@@ -88,6 +88,7 @@ export interface ParsedChart {
   randomNoteSpriteUrl?: string;
   randomCharSprites?: { bf?: string; dad?: string; gf?: string };
   yourMixMode?: boolean;
+  yourMixKeyCount?: number;
   displayKeysCount?: string;
   displayBpm?: string;
   displayScrollSpeed?: string;

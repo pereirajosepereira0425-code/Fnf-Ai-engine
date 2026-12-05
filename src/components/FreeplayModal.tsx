@@ -2,7 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { SONGS_CATALOG } from '../engine/songsCatalog';
 import { loadGameplayIcon } from '../engine/assetLoader';
 import { parseLegacyFNFChart, parseVSliceChart } from '../engine/chartParser';
-import { clampKeyCount, MAX_KEY_COUNT, MIN_KEY_COUNT } from '../engine/inputUtils';
+import {
+  clampKeyCount,
+  clampYourMixDisplayKeys,
+  MAX_KEY_COUNT,
+  MIN_KEY_COUNT,
+  YOUR_MIX_MAX_DISPLAY_KEYS,
+  YOUR_MIX_MIN_DISPLAY_KEYS,
+} from '../engine/inputUtils';
 import type { DifficultyId, KeyCount, ParsedChart, SongCatalogEntry } from '../engine/types';
 import { Minus, Play, Plus, Upload, X } from 'lucide-react';
 
@@ -11,7 +18,9 @@ interface FreeplayModalProps {
   selectedDifficulty: DifficultyId;
   selectedVariation: string;
   keyCount: KeyCount;
+  yourMixKeys?: number;
   onChangeKeyCount: (kc: KeyCount) => void;
+  onChangeYourMixKeys?: (keys: number) => void;
   onSelectSong: (song: SongCatalogEntry, difficulty: DifficultyId, variation: string) => void;
   onPlaySong: (song: SongCatalogEntry, difficulty: DifficultyId, variation: string) => void;
   onPlayCustomChart: (chart: ParsedChart, audioFiles: { inst?: File; voices?: File }) => void;
@@ -109,7 +118,9 @@ export function FreeplayModal({
   selectedDifficulty,
   selectedVariation,
   keyCount,
+  yourMixKeys = YOUR_MIX_MAX_DISPLAY_KEYS,
   onChangeKeyCount,
+  onChangeYourMixKeys,
   onSelectSong,
   onPlaySong,
   onPlayCustomChart,
@@ -163,8 +174,8 @@ export function FreeplayModal({
     }
     setVariation(v);
     setDifficulty(nextDiff);
-    if (activeSong.id === 'sonibuild36' && v === 'your') {
-      onChangeKeyCount(20);
+    if (activeSong.id === 'sonibuild36' && v === 'your' && onChangeYourMixKeys) {
+      onChangeYourMixKeys(clampYourMixDisplayKeys(yourMixKeys));
     }
     onSelectSong(activeSong, nextDiff, v);
   };
@@ -218,8 +229,25 @@ export function FreeplayModal({
   };
 
   const isSoniYourMix = activeSong.id === 'sonibuild36' && variation === 'your';
-  const activeModeKeys = activeSong.githubMod?.keyCountOverride || (isSoniYourMix ? 20 : keyCount);
-  const displayKeyLabel = isSoniYourMix ? '5,484,094,245K' : `${activeModeKeys}K`;
+  const safeYourMixKeys = clampYourMixDisplayKeys(yourMixKeys);
+  const activeModeKeys = activeSong.githubMod?.keyCountOverride || keyCount;
+  const displayKeyLabel = isSoniYourMix
+    ? `${safeYourMixKeys.toLocaleString('en-US')}K`
+    : `${activeModeKeys}K`;
+
+  const minYourLog = Math.log(YOUR_MIX_MIN_DISPLAY_KEYS);
+  const maxYourLog = Math.log(YOUR_MIX_MAX_DISPLAY_KEYS);
+  const yourMixSliderPos =
+    safeYourMixKeys >= YOUR_MIX_MAX_DISPLAY_KEYS
+      ? 1000
+      : safeYourMixKeys <= YOUR_MIX_MIN_DISPLAY_KEYS
+        ? 0
+        : Math.round(((Math.log(safeYourMixKeys) - minYourLog) / (maxYourLog - minYourLog)) * 1000);
+  const sliderPosToYourMixKeys = (pos: number): number => {
+    if (pos >= 1000) return YOUR_MIX_MAX_DISPLAY_KEYS;
+    if (pos <= 0) return YOUR_MIX_MIN_DISPLAY_KEYS;
+    return clampYourMixDisplayKeys(Math.round(Math.exp(minYourLog + (pos / 1000) * (maxYourLog - minYourLog))));
+  };
 
   return (
     <div
@@ -436,63 +464,135 @@ export function FreeplayModal({
                 </div>
               )}
 
-              <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <label htmlFor="freeplay-keycount-range" className="font-semibold text-slate-400">
-                    🎹 Key Mode (1K – 20K Mania)
-                  </label>
-                  <span className="font-mono-num font-extrabold text-[#c24b99]">
-                    {displayKeyLabel}
-                  </span>
-                </div>
-                <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
-                  {([4, 6, 7, 9, 12, 16, 20] as KeyCount[]).map((kc) => (
-                    <button
-                      key={kc}
-                      type="button"
-                      data-testid={`freeplay-key-${kc}`}
-                      onClick={() => onChangeKeyCount(kc)}
-                      className={`min-h-[38px] py-1 px-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
-                        activeModeKeys === kc
-                          ? 'bg-[#c24b99] text-white'
-                          : 'bg-[#1e1830] text-slate-300 hover:bg-[#2a2242]'
-                      }`}
+              {isSoniYourMix ? (
+                <div
+                  data-testid="yourmix-key-scroller"
+                  className="space-y-2.5 rounded-xl border border-[#dc2626]/45 bg-[#1b0910]/90 p-3 shadow-[0_0_20px_rgba(220,38,38,0.2)]"
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <label
+                      htmlFor="freeplay-yourmix-keycount-range"
+                      className="font-extrabold text-[#fca5a5]"
                     >
-                      {kc}K
+                      👁️ Your Mix Hyper-Key Scroller (Unlocked)
+                    </label>
+                    <span
+                      data-testid="yourmix-key-readout"
+                      className="font-mono-num font-extrabold text-[#ff4d6d]"
+                    >
+                      {displayKeyLabel}
+                    </span>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                    {[128, 10_000, 100_000_000, YOUR_MIX_MAX_DISPLAY_KEYS].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        data-testid={`yourmix-preset-${preset}`}
+                        onClick={() => onChangeYourMixKeys?.(preset)}
+                        className={`min-h-[36px] py-1 px-2 rounded-lg text-[11px] font-extrabold font-mono-num transition-colors cursor-pointer ${
+                          safeYourMixKeys === preset
+                            ? 'bg-[#dc2626] text-white shadow-[0_0_10px_rgba(220,38,38,0.5)]'
+                            : 'bg-[#2a1019] text-[#fca5a5] hover:bg-[#3d1623]'
+                        }`}
+                      >
+                        {preset.toLocaleString('en-US')}K
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="freeplay-yourmix-keycount-range"
+                      data-testid="yourmix-key-slider"
+                      type="range"
+                      min={0}
+                      max={1000}
+                      step={1}
+                      value={yourMixSliderPos}
+                      onChange={(e) =>
+                        onChangeYourMixKeys?.(sliderPosToYourMixKeys(Number(e.target.value)))
+                      }
+                      className="w-full accent-[#dc2626]"
+                    />
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-400">Exact Keys (21 – 5,484,094,245):</span>
+                    <input
+                      type="number"
+                      data-testid="yourmix-key-input"
+                      aria-label="Your Mix Exact Key Count"
+                      min={YOUR_MIX_MIN_DISPLAY_KEYS}
+                      max={YOUR_MIX_MAX_DISPLAY_KEYS}
+                      value={safeYourMixKeys}
+                      onChange={(e) =>
+                        onChangeYourMixKeys?.(clampYourMixDisplayKeys(e.target.value))
+                      }
+                      className="w-40 rounded-lg bg-[#12060b] border border-[#dc2626]/40 px-2.5 py-1 text-right font-mono-num font-bold text-white outline-none focus:border-[#ff4d6d]"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="freeplay-keycount-range" className="font-semibold text-slate-400">
+                      🎹 Key Mode (1K – 20K Mania)
+                    </label>
+                    <span className="font-mono-num font-extrabold text-[#c24b99]">
+                      {displayKeyLabel}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                    {([4, 6, 7, 9, 12, 16, 20] as KeyCount[]).map((kc) => (
+                      <button
+                        key={kc}
+                        type="button"
+                        data-testid={`freeplay-key-${kc}`}
+                        onClick={() => onChangeKeyCount(kc)}
+                        className={`min-h-[38px] py-1 px-1.5 rounded-lg text-xs font-extrabold transition-colors cursor-pointer ${
+                          activeModeKeys === kc
+                            ? 'bg-[#c24b99] text-white'
+                            : 'bg-[#1e1830] text-slate-300 hover:bg-[#2a2242]'
+                        }`}
+                      >
+                        {kc}K
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Decrease Key Mode"
+                      onClick={() => onChangeKeyCount(clampKeyCount(activeModeKeys - 1))}
+                      disabled={activeModeKeys <= MIN_KEY_COUNT}
+                      className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg bg-[#1e1830] text-white hover:bg-[#2a2242] disabled:opacity-40 cursor-pointer"
+                    >
+                      <Minus className="w-3.5 h-3.5" />
                     </button>
-                  ))}
+                    <input
+                      id="freeplay-keycount-range"
+                      type="range"
+                      min={MIN_KEY_COUNT}
+                      max={MAX_KEY_COUNT}
+                      step={1}
+                      value={activeModeKeys}
+                      onChange={(e) => onChangeKeyCount(clampKeyCount(e.target.value))}
+                      className="w-full accent-[#c24b99]"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Increase Key Mode"
+                      onClick={() => onChangeKeyCount(clampKeyCount(activeModeKeys + 1))}
+                      disabled={activeModeKeys >= MAX_KEY_COUNT}
+                      className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg bg-[#1e1830] text-white hover:bg-[#2a2242] disabled:opacity-40 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    aria-label="Decrease Key Mode"
-                    onClick={() => onChangeKeyCount(clampKeyCount(activeModeKeys - 1))}
-                    disabled={activeModeKeys <= MIN_KEY_COUNT}
-                    className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg bg-[#1e1830] text-white hover:bg-[#2a2242] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Minus className="w-3.5 h-3.5" />
-                  </button>
-                  <input
-                    id="freeplay-keycount-range"
-                    type="range"
-                    min={MIN_KEY_COUNT}
-                    max={MAX_KEY_COUNT}
-                    step={1}
-                    value={activeModeKeys}
-                    onChange={(e) => onChangeKeyCount(clampKeyCount(e.target.value))}
-                    className="w-full accent-[#c24b99]"
-                  />
-                  <button
-                    type="button"
-                    aria-label="Increase Key Mode"
-                    onClick={() => onChangeKeyCount(clampKeyCount(activeModeKeys + 1))}
-                    disabled={activeModeKeys >= MAX_KEY_COUNT}
-                    className="min-w-[34px] min-h-[34px] inline-flex items-center justify-center rounded-lg bg-[#1e1830] text-white hover:bg-[#2a2242] disabled:opacity-40 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
+              )}
 
               <button
                 type="button"

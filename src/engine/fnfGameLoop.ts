@@ -44,11 +44,13 @@ import {
   mapCanvasXToLane,
   MULTI_KEY_DIRECTIONS,
   pickStagePropFrames,
+  resolveActiveKeyCountForChart,
   resolveTargetKeyCount,
   selectDancerPropAnimName,
   shouldBotplayTriggerCupAttack,
   shouldDrawShaggySoloLegs,
   shouldFlipCharacter,
+  YOUR_MIX_MAX_ENGINE_LANES,
 } from './inputUtils';
 import { getFramesByPrefix } from './sparrowParser';
 import { drawSparrowFrame } from './sparrowRenderer';
@@ -137,7 +139,7 @@ const MISS_ANIMS: Record<NoteDirection, string> = {
   3: 'singRIGHTmiss',
 };
 
-const MAX_KEYS = 20;
+const MAX_KEYS = YOUR_MIX_MAX_ENGINE_LANES;
 
 interface CharacterRuntime {
   loaded: LoadedCharacter | null;
@@ -487,7 +489,11 @@ export class FnfGameLoop {
     this.settings = next;
     this.audio.setVolume(next.volume, next.muted);
     this.audio.setPlaybackRate(next.playbackRate || 1);
-    if (this.chart && (prevKeyCount !== next.keyCount || prevOppMode !== next.playAsOpponent)) {
+    if (
+      this.chart &&
+      (prevOppMode !== next.playAsOpponent ||
+        (!this.chart.yourMixMode && prevKeyCount !== next.keyCount))
+    ) {
       this.rebuildNotesForActiveMode();
     }
   }
@@ -498,7 +504,7 @@ export class FnfGameLoop {
 
   private rebuildNotesForActiveMode(): void {
     if (!this.chart) return;
-    const targetKeys = resolveTargetKeyCount(this.chart.keyCount, this.settings.keyCount);
+    const targetKeys = resolveActiveKeyCountForChart(this.chart, this.settings.keyCount);
     this.activeKeyCount = targetKeys;
     const baseNotes = resetChartNoteStates(this.chart.notes).map((n) => {
       const flippedSide = this.settings.playAsOpponent ? !n.isPlayer : n.isPlayer;
@@ -914,7 +920,7 @@ export class FnfGameLoop {
     if (chart.yourMixMode && bfBuf) {
       try {
         const vocalSamples = bfBuf.getChannelData(0);
-        const targetKeys = resolveTargetKeyCount(chart.keyCount, this.settings.keyCount);
+        const targetKeys = resolveActiveKeyCountForChart(chart, this.settings.keyCount);
         this.chart = {
           ...chart,
           notes: boostYourMixWithVocalPcm(chart.notes, vocalSamples, bfBuf.sampleRate, targetKeys),
@@ -964,7 +970,7 @@ export class FnfGameLoop {
   }
 
   private resetRunState(skipCountdown = false): void {
-    const targetKeys = resolveTargetKeyCount(this.chart?.keyCount, this.settings.keyCount);
+    const targetKeys = resolveActiveKeyCountForChart(this.chart, this.settings.keyCount);
     this.activeKeyCount = targetKeys;
     const rawNotes = resetChartNoteStates(this.chart?.notes || []).map((n) => ({
       ...n,
@@ -4132,34 +4138,82 @@ export class FnfGameLoop {
       return 'arrowRIGHT';
     };
 
-    // 0. SoniBuild36 Your Mix hyper-dense 5,484,094,245-key micro-receptor strip
+    // 0. SoniBuild36 Your Mix hyper-dense 21..5,484,094,245-key continuum (up to 128 real lanes per side!)
+    const isHyperYourMix = Boolean(this.chart?.yourMixMode && this.activeKeyCount > 20);
     if (this.chart?.yourMixMode) {
+      const hyperColors = ['#c24b99', '#00ffff', '#12fa05', '#f9393f', '#facc15', '#ff2a4d', '#a855f7'];
       const renderMicroKeyRail = (baseX: number, timers: number[], isPlayerRail: boolean) => {
-        const railW = Math.max(220, (this.activeKeyCount - 1) * metrics.spacing + 42);
-        const startX = baseX - 21;
-        const barCount = 88;
-        const stepW = railW / barCount;
-        ctx.save();
-        ctx.fillStyle = 'rgba(18, 2, 8, 0.72)';
-        ctx.fillRect(startX - 4, receptorY - 19, railW + 8, 38);
-        ctx.strokeStyle = 'rgba(220, 38, 38, 0.55)';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(startX - 4, receptorY - 19, railW + 8, 38);
+        const railSpan = Math.max(220, (this.activeKeyCount - 1) * metrics.spacing);
+        const padX = isHyperYourMix ? 14 : 21;
+        const railW = railSpan + padX * 2;
+        const startX = baseX - padX;
+        const boxTop = receptorY - (isHyperYourMix ? 32 : 19);
+        const boxH = isHyperYourMix ? 64 : 38;
 
-        for (let b = 0; b < barCount; b++) {
-          const mappedLane = Math.min(this.activeKeyCount - 1, Math.floor((b / barCount) * this.activeKeyCount));
-          const active = timers[mappedLane] > 0 || (isPlayerRail && this.heldDirs[mappedLane]);
-          ctx.fillStyle = active ? '#ff2a4d' : b % 2 === 0 ? 'rgba(239, 68, 68, 0.32)' : 'rgba(127, 29, 29, 0.42)';
-          ctx.fillRect(startX + b * stepW, receptorY - (active ? 16 : 11), Math.max(1.4, stepW * 0.62), active ? 32 : 22);
+        ctx.save();
+        ctx.fillStyle = isHyperYourMix ? 'rgba(14, 2, 8, 0.86)' : 'rgba(18, 2, 8, 0.72)';
+        ctx.fillRect(startX - 4, boxTop, railW + 8, boxH);
+        ctx.strokeStyle = isHyperYourMix ? 'rgba(239, 68, 68, 0.85)' : 'rgba(220, 38, 38, 0.55)';
+        ctx.lineWidth = isHyperYourMix ? 2 : 1.5;
+        ctx.strokeRect(startX - 4, boxTop, railW + 8, boxH);
+
+        if (isHyperYourMix) {
+          // Staggered sub-pixel micro-key matrix rows behind active lanes conveying multi-billion key density
+          const microCols = Math.min(260, Math.max(120, Math.floor(railW / 2)));
+          const microStep = railW / microCols;
+          const tierOffsets = [-22, -13, 13, 22];
+          for (let rowIdx = 0; rowIdx < tierOffsets.length; rowIdx++) {
+            const ty = receptorY + tierOffsets[rowIdx];
+            for (let m = 0; m < microCols; m++) {
+              const mapped = Math.min(this.activeKeyCount - 1, Math.floor((m / microCols) * this.activeKeyCount));
+              const hot = timers[mapped] > 0 || (isPlayerRail && this.heldDirs[mapped]);
+              ctx.fillStyle = hot
+                ? '#ffffff'
+                : m % 2 === rowIdx % 2
+                  ? 'rgba(248, 113, 113, 0.34)'
+                  : 'rgba(127, 29, 29, 0.45)';
+              ctx.fillRect(startX + m * microStep, ty - 2, Math.max(1, microStep * 0.55), 4);
+            }
+          }
+
+          // Draw all 21..128 genuine engine lanes evenly across the hyper-array
+          const bladeW = Math.max(1.8, Math.min(8, metrics.spacing * 0.74));
+          for (let laneIdx = 0; laneIdx < this.activeKeyCount; laneIdx++) {
+            const mod = this.getModchartOffset(laneIdx, isPlayerRail, effectiveTimeMs);
+            const lx = baseX + laneIdx * metrics.spacing + mod.dx;
+            const ly = receptorY + mod.dy;
+            const active = timers[laneIdx] > 0 || (isPlayerRail && this.heldDirs[laneIdx]);
+            const laneCol = hyperColors[laneIdx % hyperColors.length];
+            if (active) {
+              ctx.fillStyle = 'rgba(255, 42, 77, 0.36)';
+              ctx.fillRect(lx - bladeW * 0.9, ly - 32, bladeW * 1.8, 64);
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(lx - bladeW * 0.5, ly - 15, bladeW, 30);
+            } else {
+              ctx.fillStyle = laneCol;
+              ctx.globalAlpha = 0.78;
+              ctx.fillRect(lx - bladeW * 0.5, ly - 9, bladeW, 18);
+              ctx.globalAlpha = 1;
+            }
+          }
+        } else {
+          const barCount = 88;
+          const stepW = railW / barCount;
+          for (let b = 0; b < barCount; b++) {
+            const mappedLane = Math.min(this.activeKeyCount - 1, Math.floor((b / barCount) * this.activeKeyCount));
+            const active = timers[mappedLane] > 0 || (isPlayerRail && this.heldDirs[mappedLane]);
+            ctx.fillStyle = active ? '#ff2a4d' : b % 2 === 0 ? 'rgba(239, 68, 68, 0.32)' : 'rgba(127, 29, 29, 0.42)';
+            ctx.fillRect(startX + b * stepW, receptorY - (active ? 16 : 11), Math.max(1.4, stepW * 0.62), active ? 32 : 22);
+          }
         }
 
         ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = '#fca5a5';
         ctx.textAlign = 'center';
         ctx.fillText(
-          `${this.chart?.displayKeysCount || '5,484,094,245'} KEYS`,
+          `${this.chart?.displayKeysCount || '5,484,094,245'} KEYS (${this.activeKeyCount} LANES)`,
           startX + railW * 0.5,
-          this.settings.downscroll ? receptorY + 32 : receptorY - 25
+          this.settings.downscroll ? receptorY + (isHyperYourMix ? 44 : 32) : receptorY - (isHyperYourMix ? 38 : 25)
         );
         ctx.restore();
       };
@@ -4170,8 +4224,8 @@ export class FnfGameLoop {
       renderMicroKeyRail(this.getPlayerLaneCenterX(0), this.playerConfirmTimers, true);
     }
 
-    // 1. Draw Receptors (Opponent + Player) for 1K .. 20K
-    if (notesAtlas) {
+    // 1. Draw Receptors (Opponent + Player) for 1K .. 20K (skipped on >20K Your Mix hyper-continuum)
+    if (notesAtlas && !isHyperYourMix) {
       if (!this.settings.middlescroll) {
         for (let laneIdx = 0; laneIdx < this.activeKeyCount; laneIdx++) {
           const dir = dirs[laneIdx] ?? ((laneIdx % 4) as NoteDirection);

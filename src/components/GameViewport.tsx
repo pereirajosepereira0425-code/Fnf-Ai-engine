@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getKeyLaneSpecs, mapStripXToLane, MAX_KEY_COUNT } from '../engine/inputUtils';
+import { getKeyLaneSpecs, mapStripXToLane, YOUR_MIX_MAX_ENGINE_LANES } from '../engine/inputUtils';
 import type {
   KeybindPreset,
   KeyCount,
@@ -96,7 +96,7 @@ export function GameViewport({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const padStripRef = useRef<HTMLDivElement | null>(null);
   const activePointersRef = useRef<Map<number, number>>(new Map());
-  const [pressedLanes, setPressedLanes] = useState<boolean[]>(() => new Array(MAX_KEY_COUNT).fill(false));
+  const [pressedLanes, setPressedLanes] = useState<boolean[]>(() => new Array(YOUR_MIX_MAX_ENGINE_LANES).fill(false));
   const [isAutoTouchEnv, setIsAutoTouchEnv] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     return (
@@ -125,10 +125,15 @@ export function GameViewport({
   const showTouchPads =
     touchControls === 'always' || (touchControls === 'auto' && isAutoTouchEnv);
 
-  const laneSpecs = useMemo(() => getKeyLaneSpecs(keyCount, keybindPreset), [keyCount, keybindPreset]);
+  const touchPadCount = Math.min(20, Math.max(1, keyCount));
+  const laneSpecs = useMemo(() => {
+    const all = getKeyLaneSpecs(keyCount, keybindPreset);
+    if (all.length <= 20) return all;
+    return Array.from({ length: 20 }, (_, idx) => all[Math.floor((idx / 20) * all.length)]);
+  }, [keyCount, keybindPreset]);
 
   const syncPressedLanes = () => {
-    const next = new Array(MAX_KEY_COUNT).fill(false);
+    const next = new Array(YOUR_MIX_MAX_ENGINE_LANES).fill(false);
     for (const lane of activePointersRef.current.values()) {
       if (lane >= 0 && lane < keyCount) next[lane] = true;
     }
@@ -394,13 +399,13 @@ export function GameViewport({
               onPointerMove={handleStripPointerMove}
               onPointerUp={handleStripPointerUp}
               onPointerCancel={handleStripPointerUp}
-              className={`pointer-events-auto w-full ${keyCount > 9 ? 'max-w-3xl gap-0.5' : 'max-w-xl gap-1.5 sm:gap-2'} grid px-1 pb-1 touch-none select-none`}
-              style={{ gridTemplateColumns: `repeat(${keyCount}, minmax(0, 1fr))` }}
+              className={`pointer-events-auto w-full ${touchPadCount > 9 ? 'max-w-3xl gap-0.5' : 'max-w-xl gap-1.5 sm:gap-2'} grid px-1 pb-1 touch-none select-none`}
+              style={{ gridTemplateColumns: `repeat(${touchPadCount}, minmax(0, 1fr))` }}
             >
               {laneSpecs.map((spec) => {
                 const isPressed = Boolean(pressedLanes[spec.laneIdx]);
-                const dense = keyCount > 9;
-                const ultraDense = keyCount > 14;
+                const dense = touchPadCount > 9;
+                const ultraDense = touchPadCount > 14;
                 return (
                   <button
                     key={spec.laneIdx}
@@ -452,11 +457,11 @@ export function GameViewport({
           onPointerUp={handleStripPointerUp}
           onPointerCancel={handleStripPointerUp}
           className="fixed inset-x-0 top-14 bottom-0 z-20 grid touch-none select-none pointer-events-auto"
-          style={{ gridTemplateColumns: `repeat(${keyCount}, minmax(0, 1fr))` }}
+          style={{ gridTemplateColumns: `repeat(${touchPadCount}, minmax(0, 1fr))` }}
         >
           {laneSpecs.map((spec) => {
             const isPressed = Boolean(pressedLanes[spec.laneIdx]);
-            const dense = keyCount > 9;
+            const dense = touchPadCount > 9;
             return (
               <div
                 key={spec.laneIdx}
@@ -480,7 +485,7 @@ export function GameViewport({
                     backgroundColor: isPressed ? `${spec.color}99` : '#110d1ccc',
                   }}
                 >
-                  {keyCount <= 14 && (
+                  {touchPadCount <= 14 && (
                     <div className={dense ? 'scale-75 -my-1' : ''}>
                       <ArrowIcon
                         dir={spec.direction}

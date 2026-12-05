@@ -4,6 +4,7 @@ import { Play, RotateCcw, Music2, Grid3X3, SlidersHorizontal, LogOut } from 'luc
 interface PauseModalProps {
   songName: string;
   difficulty: string;
+  yourMixDisplayKeys?: string;
   settings: EngineSettings;
   onUpdateSettings: (next: EngineSettings) => void;
   onResume: () => void;
@@ -17,6 +18,7 @@ interface PauseModalProps {
 export function PauseModal({
   songName,
   difficulty,
+  yourMixDisplayKeys,
   settings,
   onUpdateSettings,
   onResume,
@@ -40,7 +42,7 @@ export function PauseModal({
             {songName}
           </h2>
           <p className="text-xs text-slate-400 capitalize">
-            {difficulty} · {settings.keyCount}K · {settings.playbackRate.toFixed(2)}x
+            {difficulty} · {yourMixDisplayKeys ? `${yourMixDisplayKeys}K` : `${settings.keyCount}K`} · {settings.playbackRate.toFixed(2)}x
           </p>
         </div>
 
@@ -81,23 +83,25 @@ export function PauseModal({
           </button>
         </div>
 
-        {/* Quick Key-Count Switch */}
-        <div className="grid grid-cols-6 gap-1.5">
-          {([4, 6, 7, 9, 12, 20] as KeyCount[]).map((kc) => (
-            <button
-              key={kc}
-              type="button"
-              onClick={() => onUpdateSettings({ ...settings, keyCount: kc })}
-              className={`min-h-[40px] rounded-lg text-xs font-extrabold cursor-pointer ${
-                settings.keyCount === kc
-                  ? 'bg-[#ff2a6d] text-white'
-                  : 'bg-[#1f1833] text-slate-300 hover:bg-[#2a2144]'
-              }`}
-            >
-              {kc}K
-            </button>
-          ))}
-        </div>
+        {/* Quick Key-Count Switch (hidden during unlocked Your Mix hyper-key mode) */}
+        {!yourMixDisplayKeys && (
+          <div className="grid grid-cols-6 gap-1.5">
+            {([4, 6, 7, 9, 12, 20] as KeyCount[]).map((kc) => (
+              <button
+                key={kc}
+                type="button"
+                onClick={() => onUpdateSettings({ ...settings, keyCount: kc })}
+                className={`min-h-[40px] rounded-lg text-xs font-extrabold cursor-pointer ${
+                  settings.keyCount === kc
+                    ? 'bg-[#ff2a6d] text-white'
+                    : 'bg-[#1f1833] text-slate-300 hover:bg-[#2a2144]'
+                }`}
+              >
+                {kc}K
+              </button>
+            ))}
+          </div>
+        )}
 
         <div className="space-y-2.5">
           <button

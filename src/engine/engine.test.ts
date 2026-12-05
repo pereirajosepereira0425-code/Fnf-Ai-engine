@@ -19,6 +19,7 @@ import {
   buildMultiKeyDirections,
   canTriggerCupAttack,
   clampKeyCount,
+  clampYourMixDisplayKeys,
   computeCameraFocusTarget,
   computeEffectiveSongTimeMs,
   computeParallaxScreenCoord,
@@ -35,12 +36,15 @@ import {
   mapStripXToLane,
   pickStagePropFrames,
   psychTopLeftToBottomCenter,
+  resolveActiveKeyCountForChart,
   resolveTargetKeyCount,
   selectDancerPropAnimName,
   selectSchoolFreaksAnim,
   shouldBotplayTriggerCupAttack,
   shouldDrawShaggySoloLegs,
   shouldFlipCharacter,
+  YOUR_MIX_MAX_DISPLAY_KEYS,
+  YOUR_MIX_MAX_ENGINE_LANES,
 } from './inputUtils';
 import { applySoniYourMixToChart, resolveEffectiveVariation, resolveIconId } from './assetLoader';
 import {
@@ -764,30 +768,48 @@ test('Babs Seed gfSection routing, SoniBuild36 ScrollSpeed, and exclusive Your M
   assert.equal(soniYour.opponentId, 'yourmix-opp');
   assert.equal(soniYour.girlfriendId, 'none');
   assert.equal(soniYour.playerId, 'bf-yourmix');
-  assert.equal(soniYour.keyCount, 20);
+  assert.equal(soniYour.keyCount, YOUR_MIX_MAX_ENGINE_LANES);
+  assert.equal(soniYour.yourMixKeyCount, YOUR_MIX_MAX_DISPLAY_KEYS);
   assert.equal(soniYour.scrollSpeed, 999999);
   assert.equal(resolveIconId(soniYour.opponentId), 'yourmix');
   assert.equal(soniYour.displayKeysCount, '5,484,094,245');
   assert.equal(soniYour.displayBpm, '5,484,094,245');
   assert.equal(soniYour.displayNotesCount, '700,000,000,000,000');
   assert.ok(soniYour.displayScrollSpeed?.startsWith('999'));
-  // Heavily overcharted across 20 keys while strictly synced to real BF (>=9600ms) and Javier (>=19200ms) vocals
+
+  // Exclusive Your Mix key scroller bypasses 20K cap up to 128 engine lanes / 5,484,094,245 display keys
+  assert.equal(resolveActiveKeyCountForChart(soniYour, 4), 128);
+  assert.equal(resolveActiveKeyCountForChart({ keyCount: 4 }, 20), 20);
+  assert.equal(clampYourMixDisplayKeys(20), 21);
+  assert.equal(clampYourMixDisplayKeys(5_484_094_245), 5_484_094_245);
+  const customYour = applySoniYourMixToChart(
+    parseVSliceChart('sonibuild36', soniMeta, soniChart, 'hard', 'your'),
+    64
+  );
+  assert.equal(customYour.keyCount, 64);
+  assert.equal(customYour.displayKeysCount, '64');
+  assert.equal(resolveActiveKeyCountForChart(customYour, 4), 64);
+  const hyperMetrics = getStrumlineMetrics(128, 1280, false);
+  assert.ok(hyperMetrics.opponentBaseX >= 20);
+  assert.ok(hyperMetrics.playerBaseX + 127 * hyperMetrics.spacing <= 1260);
+
+  // Heavily overcharted across 128 real engine keys while strictly synced to real BF (>=9600ms) and Javier (>=19200ms) vocals
   assert.ok(soniYour.notes.length > 5000 && soniYour.notes.length <= 16500);
   assert.equal(soniYour.notes.some((n) => n.timeMs < 9600), false);
   assert.equal(soniYour.notes.some((n) => !n.isPlayer && n.timeMs < 19200), false);
-  assert.ok(soniYour.notes.some((n) => n.isPlayer && n.lane >= 10 && n.lane < 20));
-  assert.ok(soniYour.notes.some((n) => !n.isPlayer && n.lane >= 20 && n.lane < 40));
+  assert.ok(soniYour.notes.some((n) => n.isPlayer && n.lane >= 64 && n.lane < 128));
+  assert.ok(soniYour.notes.some((n) => !n.isPlayer && n.lane >= 128 && n.lane < 256));
   assert.ok(soniYour.notes.some((n) => n.kind === 'hurt' && n.isPlayer));
 
   // PCM vocal envelope helper adds chords ONLY where genuine vocal waveform RMS is energetic
   const silentBuf = new Float32Array(44100 * 12);
-  const noBoost = boostYourMixWithVocalPcm(soniYour.notes.slice(0, 50), silentBuf, 44100, 20);
+  const noBoost = boostYourMixWithVocalPcm(soniYour.notes.slice(0, 50), silentBuf, 44100, 128);
   assert.equal(noBoost.length, 50);
   const activeBuf = new Float32Array(44100 * 12);
   for (let i = Math.floor(44100 * 9.5); i < Math.floor(44100 * 9.8); i++) {
     activeBuf[i] = 0.45 * Math.sin(i * 0.25);
   }
-  const boosted = boostYourMixWithVocalPcm(soniYour.notes.slice(0, 50), activeBuf, 44100, 20);
+  const boosted = boostYourMixWithVocalPcm(soniYour.notes.slice(0, 50), activeBuf, 44100, 128);
   assert.ok(boosted.length > 50);
   assert.ok(
     fs.existsSync(path.resolve(process.cwd(), 'public/assets/aistudio/20261203_132549_a7a4a9b8.png')),

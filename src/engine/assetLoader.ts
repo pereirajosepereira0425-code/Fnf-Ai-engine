@@ -7,7 +7,12 @@ import {
   type VSliceMetadataRaw,
 } from './chartParser';
 import { parsePackerTxt, parseSparrowXml } from './sparrowParser';
-import { generateSoniYourMixNotes } from './inputUtils';
+import {
+  clampYourMixDisplayKeys,
+  generateSoniYourMixNotes,
+  resolveYourMixEngineLanes,
+  YOUR_MIX_MAX_DISPLAY_KEYS,
+} from './inputUtils';
 import type {
   CharacterConfig,
   DifficultyId,
@@ -1563,7 +1568,12 @@ export const YOUR_MIX_BG_URLS: string[] = [
   resolveGithubModUrl('FuseIsHere813/VsDave', 'main', 'assets/shared/images/dave/redsky.png'),
 ];
 
-export function applySoniYourMixToChart(parsed: ParsedChart): ParsedChart {
+export function applySoniYourMixToChart(
+  parsed: ParsedChart,
+  displayKeysRaw: number = YOUR_MIX_MAX_DISPLAY_KEYS
+): ParsedChart {
+  const safeDisplayKeys = clampYourMixDisplayKeys(displayKeysRaw);
+  const engineLanes = resolveYourMixEngineLanes(safeDisplayKeys);
   return {
     ...parsed,
     variation: 'your',
@@ -1572,16 +1582,17 @@ export function applySoniYourMixToChart(parsed: ParsedChart): ParsedChart {
     opponentId: 'yourmix-opp',
     girlfriendId: 'none',
     playerId: 'bf-yourmix',
-    keyCount: 20,
+    keyCount: engineLanes,
+    yourMixKeyCount: safeDisplayKeys,
     bpm: 200,
     scrollSpeed: 999999,
     opponentColor: '#991b1b',
     playerColor: '#dc2626',
-    displayKeysCount: '5,484,094,245',
+    displayKeysCount: safeDisplayKeys.toLocaleString('en-US'),
     displayBpm: '5,484,094,245',
     displayScrollSpeed: '999999999999999999...',
     displayNotesCount: '700,000,000,000,000',
-    notes: generateSoniYourMixNotes(parsed.notes, parsed.durationMs, 20),
+    notes: generateSoniYourMixNotes(parsed.notes, parsed.durationMs, engineLanes),
     events: parsed.events.filter(
       (ev) => ev.e !== 'CharacterChange+' && ev.e !== 'ChangeStage' && ev.e !== 'ScrollSpeed'
     ),
@@ -1814,7 +1825,8 @@ export async function loadSongData(
   songId: string,
   difficulty = 'normal',
   variation = 'default',
-  catalogEntry?: SongCatalogEntry
+  catalogEntry?: SongCatalogEntry,
+  yourMixKeysOverride?: number
 ): Promise<ParsedChart> {
   // Handle Local Bundled Mods (e.g. Babs Sneed legacy & SoniBuild36 V-Slice)
   if (catalogEntry?.localMod) {
@@ -1841,7 +1853,7 @@ export async function loadSongData(
       parsed.opponentColor = catalogEntry.opponentColor;
       parsed.playerColor = catalogEntry.playerColor;
       if (catalogEntry.id === 'sonibuild36' && variation === 'your') {
-        return applySoniYourMixToChart(parsed);
+        return applySoniYourMixToChart(parsed, yourMixKeysOverride);
       }
       return parsed;
     }
