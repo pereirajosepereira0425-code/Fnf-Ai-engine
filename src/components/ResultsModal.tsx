@@ -4,13 +4,18 @@ import { getFramesByPrefix } from '../engine/sparrowParser';
 import { drawSparrowFrame } from '../engine/sparrowRenderer';
 import { drawAnimateAtlasFrame } from '../engine/animateAtlas';
 import type { PlayStats } from '../engine/types';
-import { ArrowRight, Home, Music2, RotateCcw, Sparkles, Trophy } from 'lucide-react';
+import { ArrowRight, Download, Home, Music2, RotateCcw, Sparkles, Trophy, Video } from 'lucide-react';
 
 interface ResultsModalProps {
   songName: string;
   difficulty: string;
   playerId?: string;
   stats: PlayStats;
+  weekProgressLabel?: string;
+  isRecording?: boolean;
+  recordedVideoUrl?: string | null;
+  onStopAndSaveRecording?: () => void;
+  onDownloadRecording?: () => void;
   onRetry: () => void;
   onNextSong?: () => void;
   onOpenFreeplay: () => void;
@@ -186,6 +191,11 @@ export function ResultsModal({
   difficulty,
   playerId = 'bf',
   stats,
+  weekProgressLabel,
+  isRecording = false,
+  recordedVideoUrl = null,
+  onStopAndSaveRecording,
+  onDownloadRecording,
   onRetry,
   onNextSong,
   onOpenFreeplay,
@@ -246,6 +256,7 @@ export function ResultsModal({
                 </h2>
                 <p className="text-xs text-slate-400 capitalize mt-0.5">
                   {difficulty === 'nightmare' ? 'NIGHT' : difficulty} Difficulty
+                  {weekProgressLabel ? ` · ${weekProgressLabel}` : ''}
                 </p>
               </div>
 
@@ -304,8 +315,8 @@ export function ResultsModal({
               </div>
               <div className="rounded-xl bg-[#1e1830] p-3">
                 <div className="text-xs text-slate-400">Max Combo</div>
-                <div className="font-mono-num text-lg sm:text-xl font-bold text-[#f9cf51] mt-0.5">
-                  {stats.maxCombo}
+                <div className="font-mono-num text-sm sm:text-lg font-bold text-[#f9cf51] mt-0.5 break-all">
+                  {stats.maxCombo.toLocaleString('en-US')}
                 </div>
               </div>
             </div>
@@ -316,28 +327,97 @@ export function ResultsModal({
         </div>
 
         {/* Judgement Breakdown */}
-        <div className="grid grid-cols-5 gap-1.5 sm:gap-2 text-center rounded-xl bg-[#120e1e] p-3 border border-white/5">
-          <div>
+        <div
+          className={`grid ${
+            stats.sick >= 1_000_000 ? 'grid-cols-2 sm:grid-cols-5' : 'grid-cols-5'
+          } gap-2 text-center rounded-xl bg-[#120e1e] p-3 border border-white/5`}
+        >
+          <div className={stats.sick >= 1_000_000 ? 'col-span-2 sm:col-span-2' : ''}>
             <div className="text-[11px] font-bold text-[#31b0d1]">SICK</div>
-            <div className="font-mono-num text-sm sm:text-base font-bold text-white">{stats.sick}</div>
+            <div
+              className={`font-mono-num font-bold text-white break-all ${
+                stats.sick >= 1_000_000 ? 'text-xs sm:text-sm' : 'text-sm sm:text-base'
+              }`}
+            >
+              {stats.sick.toLocaleString('en-US')}
+            </div>
           </div>
           <div>
             <div className="text-[11px] font-bold text-[#28d07d]">GOOD</div>
-            <div className="font-mono-num text-sm sm:text-base font-bold text-white">{stats.good}</div>
+            <div className="font-mono-num text-xs sm:text-sm font-bold text-white break-all">
+              {stats.good.toLocaleString('en-US')}
+            </div>
           </div>
           <div>
             <div className="text-[11px] font-bold text-[#f9cf51]">BAD</div>
-            <div className="font-mono-num text-sm sm:text-base font-bold text-white">{stats.bad}</div>
+            <div className="font-mono-num text-xs sm:text-sm font-bold text-white break-all">
+              {stats.bad.toLocaleString('en-US')}
+            </div>
           </div>
           <div>
             <div className="text-[11px] font-bold text-orange-400">SHIT</div>
-            <div className="font-mono-num text-sm sm:text-base font-bold text-white">{stats.shit}</div>
+            <div className="font-mono-num text-xs sm:text-sm font-bold text-white break-all">
+              {stats.shit.toLocaleString('en-US')}
+            </div>
           </div>
-          <div>
+          <div className={stats.sick >= 1_000_000 ? 'col-span-2 sm:col-span-1' : ''}>
             <div className="text-[11px] font-bold text-[#ff2a6d]">MISS</div>
-            <div className="font-mono-num text-sm sm:text-base font-bold text-white">{stats.misses}</div>
+            <div className="font-mono-num text-xs sm:text-sm font-bold text-white break-all">
+              {stats.misses.toLocaleString('en-US')}
+            </div>
           </div>
         </div>
+
+        {/* Adaptive Opponent Skill Match Summary */}
+        {stats.opponentMatchActive && stats.opponentStats && (
+          <div
+            data-testid="matched-ai-results"
+            className="rounded-xl bg-[#181228] border border-[#a855f7]/40 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="font-bold text-[#e9d5ff]">
+              🎯 Adaptive Opponent (Matched Your Level)
+            </div>
+            <div className="font-mono-num flex flex-wrap items-center gap-3 text-slate-200">
+              <span>Score: {stats.opponentStats.score.toLocaleString()}</span>
+              <span>Acc: {stats.opponentStats.accuracy.toFixed(1)}%</span>
+              <span>Miss: {stats.opponentStats.misses}</span>
+              <span className="font-extrabold text-[#c084fc]">Rank {stats.opponentStats.rank}</span>
+            </div>
+          </div>
+        )}
+
+        {/* Active Recording / Saved Video Controls */}
+        {(isRecording || recordedVideoUrl) && (
+          <div className="rounded-xl bg-[#111926] border border-[#31b0d1]/40 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="inline-flex items-center gap-2 font-bold text-slate-200">
+              <Video className="w-4 h-4 text-[#ff4d6d]" />
+              {isRecording
+                ? '🎬 Week Recording Active — click Next Song to keep recording continuously or Stop & Save (.mp4)!'
+                : '🎬 Your gameplay video (.mp4) is ready!'}
+            </span>
+            <div className="flex items-center gap-2">
+              {isRecording && onStopAndSaveRecording && (
+                <button
+                  type="button"
+                  onClick={onStopAndSaveRecording}
+                  className="rounded-lg bg-[#dc2626] px-3 py-1.5 text-xs font-extrabold text-white hover:bg-[#ef4444] cursor-pointer"
+                >
+                  ⏹ Stop & Save .mp4
+                </button>
+              )}
+              {recordedVideoUrl && onDownloadRecording && (
+                <button
+                  type="button"
+                  onClick={onDownloadRecording}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#059669] px-3 py-1.5 text-xs font-extrabold text-white hover:bg-[#10b981] cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Download .mp4</span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Actions */}
         <div className="flex flex-col gap-2.5">

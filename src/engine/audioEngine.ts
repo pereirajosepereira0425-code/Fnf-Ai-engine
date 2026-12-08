@@ -7,6 +7,7 @@ export class RhythmAudioEngine {
   private bfVocalGain: GainNode | null = null;
   private oppVocalGain: GainNode | null = null;
   private sfxGain: GainNode | null = null;
+  private recordDest: MediaStreamAudioDestinationNode | null = null;
 
   private instBuffer: AudioBuffer | null = null;
   private bfBuffer: AudioBuffer | null = null;
@@ -61,11 +62,25 @@ export class RhythmAudioEngine {
       this.menuGain = this.ctx.createGain();
       this.menuGain.gain.value = 0.55;
       this.menuGain.connect(this.masterGain);
+
+      try {
+        if (typeof this.ctx.createMediaStreamDestination === 'function') {
+          this.recordDest = this.ctx.createMediaStreamDestination();
+          this.masterGain.connect(this.recordDest);
+        }
+      } catch {
+        this.recordDest = null;
+      }
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
     return this.ctx;
+  }
+
+  getRecordingAudioStream(): MediaStream | null {
+    this.ensureContext();
+    return this.recordDest?.stream ?? null;
   }
 
   setVolume(volume: number, muted: boolean): void {
@@ -138,6 +153,64 @@ export class RhythmAudioEngine {
       src.start();
     } catch {
       // Ignore audio errors when context isn't unlocked yet
+    }
+  }
+
+  /**
+   * Plays Cruel Whispers Oblivion's iconic 3-beat rising metallic chime warning ("ting... ting... TING!")
+   * cleanly scheduled on the WebAudio clock across beat 0, +1 beat, and +2 beats before impact at beat 3.
+   */
+  playVorexWarningChimes(beatMs = 315.79): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.sfxGain) return;
+    const now = ctx.currentTime + 0.01;
+    const beatSec = Math.max(0.14, Math.min(0.6, beatMs / 1000)) / Math.max(0.5, this.playbackRate || 1);
+    // Rising D6 -> F6 -> A6 crystal metallic strike matching "ting... ting... TING!"
+    const strikes: Array<{ at: number; f1: number; f2: number; gain: number; decay: number }> = [
+      { at: 0, f1: 1174.66, f2: 2349.32, gain: 0.24, decay: 0.22 },
+      { at: beatSec, f1: 1396.91, f2: 2793.83, gain: 0.30, decay: 0.24 },
+      { at: beatSec * 2, f1: 1760.0, f2: 3520.0, gain: 0.46, decay: 0.44 },
+    ];
+    try {
+      for (const s of strikes) {
+        const t = now + s.at;
+        const oscA = ctx.createOscillator();
+        const oscB = ctx.createOscillator();
+        const oscBell = ctx.createOscillator();
+        const env = ctx.createGain();
+        oscA.type = 'triangle';
+        oscB.type = 'sine';
+        oscBell.type = 'sine';
+        oscA.frequency.setValueAtTime(s.f1, t);
+        oscB.frequency.setValueAtTime(s.f2, t);
+        oscBell.frequency.setValueAtTime(s.f2 * 1.498, t);
+
+        const gB = ctx.createGain();
+        gB.gain.setValueAtTime(0.62, t);
+        const gBell = ctx.createGain();
+        gBell.gain.setValueAtTime(0.28, t);
+
+        env.gain.setValueAtTime(0.0001, t);
+        env.gain.linearRampToValueAtTime(s.gain, t + 0.008);
+        env.gain.exponentialRampToValueAtTime(0.0008, t + s.decay);
+
+        oscA.connect(env);
+        oscB.connect(gB);
+        gB.connect(env);
+        oscBell.connect(gBell);
+        gBell.connect(env);
+        env.connect(this.sfxGain);
+
+        oscA.start(t);
+        oscB.start(t);
+        oscBell.start(t);
+        const stopAt = t + s.decay + 0.03;
+        oscA.stop(stopAt);
+        oscB.stop(stopAt);
+        oscBell.stop(stopAt);
+      }
+    } catch {
+      // Ignore if AudioContext not active
     }
   }
 

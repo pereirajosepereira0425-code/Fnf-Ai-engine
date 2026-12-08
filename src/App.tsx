@@ -1,22 +1,40 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ChartEditor } from './components/ChartEditor';
+import { CommunityModal } from './components/CommunityModal';
 import { CutsceneOverlay } from './components/CutsceneOverlay';
 import { FreeplayModal } from './components/FreeplayModal';
 import { GameViewport } from './components/GameViewport';
+import {
+  loadSavedBeatBattleProfile,
+  MultiplayerModal,
+  saveBeatBattleProfile,
+} from './components/MultiplayerModal';
 import { PauseModal } from './components/PauseModal';
 import { ResultsModal } from './components/ResultsModal';
 import { SettingsModal } from './components/SettingsModal';
 import { TitleScreen } from './components/TitleScreen';
 import { loadSongData, resolveFnfUrl } from './engine/assetLoader';
 import { RhythmAudioEngine } from './engine/audioEngine';
+import { communitySongToParsedChart } from './engine/communityService';
 import { FnfGameLoop } from './engine/fnfGameLoop';
 import {
   resolveActiveKeyCountForChart,
+  resolveYourMixKeySpec,
   YOUR_MIX_MAX_DISPLAY_KEYS,
 } from './engine/inputUtils';
+import { beatBattleClient } from './engine/multiplayerClient';
+import type {
+  MultiplayerRoom,
+  PlayerCustomization,
+  PublicRoomSummary,
+} from './engine/multiplayerTypes';
 import { generateRandomizedMashup } from './engine/randomizer';
+import { downloadRecordingUrl, GameplayRecorder } from './engine/recorder';
+import { recordPlayedResult } from './engine/skillProfile';
 import { SONGS_CATALOG } from './engine/songsCatalog';
 import type {
+  CommunitySong,
+  CommunityWeek,
   DifficultyId,
   EngineSettings,
   GameState,
@@ -43,6 +61,7 @@ const DEFAULT_SETTINGS: EngineSettings = {
   smoothHp: true,
   playAsOpponent: false,
   noFail: false,
+  matchPlayerSkill: false,
   modchartPreset: 'none',
   volume: 0.75,
   muted: false,
@@ -71,7 +90,7 @@ export default function App() {
   const [selectedSong, setSelectedSong] = useState<SongCatalogEntry>(SONGS_CATALOG[2]); // Bopeebo default
   const [selectedDifficulty, setSelectedDifficulty] = useState<DifficultyId>('normal');
   const [selectedVariation, setSelectedVariation] = useState<string>('default');
-  const [yourMixKeys, setYourMixKeys] = useState<number>(YOUR_MIX_MAX_DISPLAY_KEYS);
+  const [yourMixKeys, setYourMixKeys] = useState<number | string>(YOUR_MIX_MAX_DISPLAY_KEYS);
 
   const [stats, setStats] = useState<PlayStats>(INITIAL_STATS);
   const [activeChart, setActiveChart] = useState<ParsedChart | null>(null);
@@ -81,6 +100,21 @@ export default function App() {
   const [showFreeplay, setShowFreeplay] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showEditor, setShowEditor] = useState(false);
+  const [showCommunity, setShowCommunity] = useState(false);
+  const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [publishCandidateChart, setPublishCandidateChart] = useState<ParsedChart | null>(null);
+  const [activeCommunityWeek, setActiveCommunityWeek] = useState<{
+    title: string;
+    songs: CommunitySong[];
+    index: number;
+  } | null>(null);
+
+  const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [bbRoom, setBbRoom] = useState<MultiplayerRoom | null>(null);
+  const [bbRoomsList, setBbRoomsList] = useState<PublicRoomSummary[]>([]);
+  const [bbError, setBbError] = useState<string | null>(null);
+  const [bbProfile, setBbProfile] = useState<PlayerCustomization>(() => loadSavedBeatBattleProfile());
+
   const [pendingCutscene, setPendingCutscene] = useState<{
     song: SongCatalogEntry;
     difficulty: DifficultyId;
@@ -91,13 +125,24 @@ export default function App() {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioRef = useRef<RhythmAudioEngine | null>(null);
   const loopRef = useRef<FnfGameLoop | null>(null);
+  const recorderRef = useRef<GameplayRecorder | null>(null);
   const gameStateRef = useRef<GameState>('title');
   const loadingSongRef = useRef<boolean>(false);
   const userKeyCountRef = useRef<KeyCount>(DEFAULT_SETTINGS.keyCount);
-  const yourMixKeysRef = useRef<number>(YOUR_MIX_MAX_DISPLAY_KEYS);
+  const yourMixKeysRef = useRef<number | string>(YOUR_MIX_MAX_DISPLAY_KEYS);
+  const isBeatBattleMatchRef = useRef<boolean>(false);
+  const activeBbRoomIdRef = useRef<string | null>(null);
+
+  const [isRecording, setIsRecording] = useState(false);
+  const [recElapsedMs, setRecElapsedMs] = useState(0);
+  const [recordedVideoUrl, setRecordedVideoUrl] = useState<string | null>(null);
+  const [recordedFileName, setRecordedFileName] = useState<string>('fnf-ai-engine-gameplay.mp4');
 
   if (!audioRef.current) {
     audioRef.current = new RhythmAudioEngine();
+  }
+  if (!recorderRef.current) {
+    recorderRef.current = new GameplayRecorder();
   }
 
   useEffect(() => {
@@ -123,6 +168,51 @@ export default function App() {
     loopRef.current?.updateSettings(next);
   }, []);
 
+  useEffect(() => {
+    if (!isRecording) return;
+    const id = window.setInterval(() => {
+      if (recorderRef.current) {
+        setRecElapsedMs(recorderRef.current.getElapsedMs());
+      }
+    }, 250);
+    return () => window.clearInterval(id);
+  }, [isRecording]);
+
+  const handleToggleRecord = useCallback(async () => {
+    const rec = recorderRef.current;
+    if (!rec) return;
+    if (rec.isRecording()) {
+      const res = await rec.stop();
+      setIsRecording(false);
+      setRecElapsedMs(0);
+      if (res) {
+        setRecordedVideoUrl(res.url);
+        setRecordedFileName(res.filename);
+        downloadRecordingUrl(res.url, res.filename);
+      }
+      return;
+    }
+    if (!canvasRef.current || !audioRef.current) return;
+    const label = selectedSong.weekName || selectedSong.name || 'week';
+    const started = rec.start(canvasRef.current, audioRef.current, label);
+    if (started) {
+      setRecordedVideoUrl(null);
+      setRecElapsedMs(0);
+      setIsRecording(true);
+    } else {
+      setLoadError('Screen recording is unavailable in this browser.');
+    }
+  }, [selectedSong.name, selectedSong.weekName]);
+
+  const handleDownloadRecording = useCallback(() => {
+    if (recordedVideoUrl) {
+      downloadRecordingUrl(recordedVideoUrl, recordedFileName);
+    }
+  }, [recordedFileName, recordedVideoUrl]);
+
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
+
   const ensureGameLoop = useCallback(() => {
     if (loopRef.current || !canvasRef.current || !audioRef.current) return loopRef.current;
     const loop = new FnfGameLoop(
@@ -133,6 +223,15 @@ export default function App() {
       (nextState, finalStats) => {
         setStats(finalStats);
         setGameState(nextState);
+        if (nextState === 'paused') {
+          recorderRef.current?.pause();
+        } else if (nextState === 'playing') {
+          recorderRef.current?.resume();
+        } else if (nextState === 'gameover') {
+          if (!settingsRef.current.botplay && !finalStats.beatBattleStats) {
+            recordPlayedResult(finalStats);
+          }
+        }
       }
     );
     loopRef.current = loop;
@@ -144,10 +243,19 @@ export default function App() {
       song: SongCatalogEntry,
       difficulty: DifficultyId,
       variation = 'default',
-      customParsedChart?: ParsedChart
+      customParsedChart?: ParsedChart,
+      preserveCommunityWeek = false,
+      beatBattleActive = false
     ) => {
       // Stop menu music and any previous song loop immediately before async asset fetch
       loopRef.current?.stop();
+      if (!beatBattleActive) {
+        isBeatBattleMatchRef.current = false;
+        loopRef.current?.configureBeatBattle(null);
+      }
+      if (!preserveCommunityWeek) {
+        setActiveCommunityWeek(null);
+      }
       audioRef.current?.ensureContext();
       audioRef.current?.stopMenuMusic();
       loadingSongRef.current = true;
@@ -156,6 +264,8 @@ export default function App() {
       setShowFreeplay(false);
       setShowEditor(false);
       setShowSettings(false);
+      setShowCommunity(false);
+      setShowMultiplayer(false);
       setLoadError(null);
       setLoadingSong(true);
       setStats({
@@ -196,7 +306,7 @@ export default function App() {
         const loop = ensureGameLoop();
         if (loop) {
           audioRef.current?.stopMenuMusic();
-          await loop.loadAndStartSong(chart, song, false);
+          await loop.loadAndStartSong(chart, song, beatBattleActive);
         }
       } catch (err) {
         console.error(err);
@@ -208,6 +318,51 @@ export default function App() {
       }
     },
     [ensureGameLoop]
+  );
+
+  const playCommunitySongEntry = useCallback(
+    async (cSong: CommunitySong, preserveWeek = false) => {
+      const chart = communitySongToParsedChart(cSong);
+      const entry: SongCatalogEntry = {
+        id: chart.songId,
+        name: cSong.title,
+        weekId: 'community',
+        weekName: 'Community Hub',
+        category: 'mod',
+        bpm: cSong.bpm,
+        artist: cSong.artist,
+        stageId: cSong.stageId,
+        opponentId: cSong.opponentId,
+        opponentName: cSong.opponentId,
+        opponentColor: '#a855f7',
+        playerColor: '#31b0d1',
+        iconId: cSong.opponentId,
+        difficulties: [(cSong.difficulty as DifficultyId) || 'hard'],
+        variations: ['default'],
+        bundled: false,
+      };
+      setSelectedSong(entry);
+      setSelectedDifficulty((cSong.difficulty as DifficultyId) || 'hard');
+      setSelectedVariation('default');
+      await launchOfficialSong(
+        entry,
+        (cSong.difficulty as DifficultyId) || 'hard',
+        'default',
+        chart,
+        preserveWeek,
+        false
+      );
+    },
+    [launchOfficialSong]
+  );
+
+  const handlePlayCommunityWeek = useCallback(
+    async (week: CommunityWeek, weekSongs: CommunitySong[]) => {
+      if (weekSongs.length === 0) return;
+      setActiveCommunityWeek({ title: week.title, songs: weekSongs, index: 0 });
+      await playCommunitySongEntry(weekSongs[0], true);
+    },
+    [playCommunitySongEntry]
   );
 
   const startSongWithOptionalCutscene = useCallback(
@@ -234,6 +389,9 @@ export default function App() {
   const launchCustomChart = useCallback(
     async (chart: ParsedChart, audioFiles: { inst?: File; voices?: File }) => {
       loopRef.current?.stop();
+      isBeatBattleMatchRef.current = false;
+      loopRef.current?.configureBeatBattle(null);
+      setActiveCommunityWeek(null);
       audioRef.current?.ensureContext();
       audioRef.current?.stopMenuMusic();
       loadingSongRef.current = true;
@@ -283,6 +441,9 @@ export default function App() {
 
   const handleStartRandomizer = useCallback(async () => {
     loopRef.current?.stop();
+    isBeatBattleMatchRef.current = false;
+    loopRef.current?.configureBeatBattle(null);
+    setActiveCommunityWeek(null);
     audioRef.current?.ensureContext();
     audioRef.current?.stopMenuMusic();
     loadingSongRef.current = true;
@@ -349,6 +510,23 @@ export default function App() {
   }, [activeChart, selectedDifficulty, selectedSong, selectedVariation]);
 
   const handleExitToTitle = useCallback(() => {
+    if (recorderRef.current?.isRecording()) {
+      recorderRef.current.stop().then((res) => {
+        setIsRecording(false);
+        setRecElapsedMs(0);
+        if (res) {
+          setRecordedVideoUrl(res.url);
+          setRecordedFileName(res.filename);
+          downloadRecordingUrl(res.url, res.filename);
+        }
+      });
+    }
+    if (isBeatBattleMatchRef.current) {
+      isBeatBattleMatchRef.current = false;
+      loopRef.current?.configureBeatBattle(null);
+      beatBattleClient.send({ type: 'leave_room' });
+    }
+    setActiveCommunityWeek(null);
     loopRef.current?.stop();
     loopRef.current?.dispose();
     loopRef.current = null;
@@ -357,6 +535,102 @@ export default function App() {
     setGameState('title');
     document.body.dataset.state = 'title';
   }, []);
+
+  // Connect & subscribe to Beat Battle WebSocket lifecycle when modal open or in match
+  useEffect(() => {
+    if (!showMultiplayer && !isBeatBattleMatchRef.current) return;
+    beatBattleClient.connect();
+    const u1 = beatBattleClient.onStatus(setWsStatus);
+    const u2 = beatBattleClient.onRoomsList(setBbRoomsList);
+    const u3 = beatBattleClient.onError((msg) => setBbError(msg));
+    const u4 = beatBattleClient.onEmote(({ playerId, emoteId }) => {
+      const me = beatBattleClient.getPlayerId();
+      if (isBeatBattleMatchRef.current && loopRef.current && playerId !== me) {
+        loopRef.current.triggerBeatBattleEmote('opponent', emoteId);
+      }
+    });
+    const u5 = beatBattleClient.onRoomChange((room) => {
+      setBbRoom(room);
+      setBbError(null);
+      const myId = beatBattleClient.getPlayerId();
+      if (!room) {
+        activeBbRoomIdRef.current = null;
+        return;
+      }
+      const myPlayer = room.players.find((p) => p.playerId === myId);
+      const opponent = room.players.find((p) => p.playerId !== myId) || null;
+
+      if (room.status === 'playing' && !isBeatBattleMatchRef.current) {
+        isBeatBattleMatchRef.current = true;
+        activeBbRoomIdRef.current = room.roomId;
+        const songEntry = SONGS_CATALOG.find((s) => s.id === room.songId) || SONGS_CATALOG[2];
+        setSelectedSong(songEntry);
+        setSelectedDifficulty(room.difficulty);
+        setSelectedVariation(room.variation || 'default');
+        userKeyCountRef.current = room.keyCount;
+        setSettings((prev) => ({ ...prev, botplay: false, playAsOpponent: false, keyCount: room.keyCount }));
+
+        const loop = ensureGameLoop() || loopRef.current;
+        if (loop) {
+          loop.configureBeatBattle({
+            enabled: true,
+            localProfile: myPlayer?.profile || bbProfile,
+            opponentProfile: opponent?.profile || null,
+            onLocalNoteJudged: (absDiffMs, rating, combo, maxCombo, health) => {
+              beatBattleClient.send({
+                type: 'hit_note',
+                absDiffMs,
+                rating,
+                combo,
+                maxCombo,
+                health,
+              });
+            },
+            onLocalEmote: (emoteId) => {
+              beatBattleClient.send({ type: 'emote', emoteId });
+            },
+            onFinishMatch: (accuracy, misses) => {
+              beatBattleClient.send({
+                type: 'finish_song',
+                finalAccuracy: accuracy,
+                finalMisses: misses,
+              });
+            },
+          });
+        }
+        void launchOfficialSong(
+          songEntry,
+          room.difficulty,
+          room.variation || 'default',
+          undefined,
+          false,
+          true
+        );
+      } else if (room.status === 'playing' && isBeatBattleMatchRef.current && opponent && loopRef.current) {
+        loopRef.current.updateRemoteBeatBattleState({
+          opponentName: opponent.profile.name,
+          opponentColor: opponent.profile.nameColor,
+          opponentFont: opponent.profile.nameFont,
+          opponentScore: opponent.score,
+          opponentAccuracy: opponent.accuracy,
+          opponentMisses: opponent.misses,
+          opponentAvgMs: opponent.avgMs,
+          opponentHealth: opponent.health,
+        });
+      } else if (room.status === 'results' && isBeatBattleMatchRef.current) {
+        isBeatBattleMatchRef.current = false;
+        setShowMultiplayer(true);
+      }
+    });
+
+    return () => {
+      u1();
+      u2();
+      u3();
+      u4();
+      u5();
+    };
+  }, [bbProfile, ensureGameLoop, launchOfficialSong, showMultiplayer]);
 
   // Support ?autostart=1 to enter active gameplay directly
   useEffect(() => {
@@ -370,11 +644,13 @@ export default function App() {
   // Global Gameplay Hotkeys (Esc / P pause, M mute, R restart)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (showFreeplay || showEditor || showSettings || pendingCutscene) {
+      if (showFreeplay || showEditor || showSettings || showCommunity || showMultiplayer || pendingCutscene) {
         if (e.code === 'Escape') {
           setShowFreeplay(false);
           setShowEditor(false);
           setShowSettings(false);
+          setShowCommunity(false);
+          setShowMultiplayer(false);
         }
         return;
       }
@@ -399,11 +675,23 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [gameState, pendingCutscene, settings, showEditor, showFreeplay, showSettings, updateSettings]);
+  }, [
+    gameState,
+    pendingCutscene,
+    settings,
+    showCommunity,
+    showEditor,
+    showFreeplay,
+    showMultiplayer,
+    showSettings,
+    updateSettings,
+  ]);
 
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      recorderRef.current?.dispose();
+      beatBattleClient.disconnect();
       loopRef.current?.dispose();
       audioRef.current?.dispose();
     };
@@ -416,6 +704,13 @@ export default function App() {
       : undefined;
 
   const activeKeyCount: KeyCount = resolveActiveKeyCountForChart(activeChart, settings.keyCount);
+  const hasAnyModal =
+    showFreeplay ||
+    showSettings ||
+    showEditor ||
+    showCommunity ||
+    showMultiplayer ||
+    Boolean(pendingCutscene);
 
   return (
     <main className="w-full h-full relative overflow-hidden bg-[#0e0b16]">
@@ -432,9 +727,11 @@ export default function App() {
           onStartRandomizer={handleStartRandomizer}
           onOpenFreeplay={() => setShowFreeplay(true)}
           onOpenEditor={handleOpenEditor}
+          onOpenCommunity={() => setShowCommunity(true)}
+          onOpenMultiplayer={() => setShowMultiplayer(true)}
           onOpenSettings={() => setShowSettings(true)}
           onUnlockAudio={unlockAndPlayMenuMusic}
-          hasOpenModal={showFreeplay || showSettings || showEditor || Boolean(pendingCutscene)}
+          hasOpenModal={hasAnyModal}
         />
       ) : (
         <GameViewport
@@ -451,6 +748,20 @@ export default function App() {
           touchControls={settings.touchControls}
           touchLayout={settings.touchLayout}
           judgementCounter={settings.judgementCounter}
+          isVorexStage={activeChart?.stageId === 'vorex'}
+          isRecording={isRecording}
+          recElapsedMs={recElapsedMs}
+          recordedVideoUrl={recordedVideoUrl}
+          onToggleRecord={handleToggleRecord}
+          onDownloadRecording={handleDownloadRecording}
+          onSendEmote={
+            stats.beatBattleStats
+              ? (emoteId) => {
+                  loopRef.current?.triggerBeatBattleEmote('player', emoteId);
+                  beatBattleClient.send({ type: 'emote', emoteId });
+                }
+              : undefined
+          }
           onToggleMute={() => updateSettings({ ...settings, muted: !settings.muted })}
           onPause={() => loopRef.current?.pause()}
           onRestart={() => loopRef.current?.restartSong()}
@@ -458,6 +769,7 @@ export default function App() {
           onReleaseLane={(laneIdx) => loopRef.current?.releaseLane(laneIdx, 'touch')}
           onTriggerDodge={() => loopRef.current?.triggerDodge()}
           onTriggerAttack={() => loopRef.current?.triggerCupAttack()}
+          onVorexAction={(action, held) => loopRef.current?.triggerVorexAction(action, held)}
         />
       )}
 
@@ -490,11 +802,15 @@ export default function App() {
         </div>
       )}
 
-      {gameState === 'paused' && !showFreeplay && !showSettings && !showEditor && (
+      {gameState === 'paused' && !hasAnyModal && (
         <PauseModal
           songName={activeChart?.songName || selectedSong.name}
           difficulty={activeChart?.difficulty || selectedDifficulty}
-          yourMixDisplayKeys={activeChart?.yourMixMode ? activeChart.displayKeysCount : undefined}
+          yourMixDisplayKeys={
+            activeChart?.yourMixMode
+              ? resolveYourMixKeySpec(activeChart.displayKeysCount || yourMixKeys).compactBadgeStr
+              : undefined
+          }
           settings={settings}
           onUpdateSettings={updateSettings}
           onResume={() => loopRef.current?.resume()}
@@ -506,27 +822,44 @@ export default function App() {
         />
       )}
 
-      {gameState === 'gameover' && !showFreeplay && !showSettings && !showEditor && (
+      {gameState === 'gameover' && !hasAnyModal && (
         <ResultsModal
           songName={activeChart?.songName || selectedSong.name}
           difficulty={activeChart?.difficulty || selectedDifficulty}
           playerId={activeChart?.playerId || selectedVariation}
           stats={stats}
+          weekProgressLabel={
+            activeCommunityWeek
+              ? `${activeCommunityWeek.title} (Track ${activeCommunityWeek.index + 1}/${activeCommunityWeek.songs.length})`
+              : undefined
+          }
+          isRecording={isRecording}
+          recordedVideoUrl={recordedVideoUrl}
+          onStopAndSaveRecording={handleToggleRecord}
+          onDownloadRecording={handleDownloadRecording}
           onRetry={() => loopRef.current?.restartSong()}
           onNextSong={
-            nextSong
-              ? () => {
-                  const nextDiff: DifficultyId = nextSong.difficulties.includes(selectedDifficulty)
-                    ? selectedDifficulty
-                    : nextSong.difficulties.includes('normal')
-                      ? 'normal'
-                      : nextSong.difficulties[0];
-                  setSelectedSong(nextSong);
-                  setSelectedDifficulty(nextDiff);
-                  setSelectedVariation('default');
-                  startSongWithOptionalCutscene(nextSong, nextDiff, 'default');
-                }
-              : undefined
+            activeCommunityWeek
+              ? activeCommunityWeek.index + 1 < activeCommunityWeek.songs.length
+                ? () => {
+                    const nextIdx = activeCommunityWeek.index + 1;
+                    setActiveCommunityWeek({ ...activeCommunityWeek, index: nextIdx });
+                    void playCommunitySongEntry(activeCommunityWeek.songs[nextIdx], true);
+                  }
+                : undefined
+              : nextSong
+                ? () => {
+                    const nextDiff: DifficultyId = nextSong.difficulties.includes(selectedDifficulty)
+                      ? selectedDifficulty
+                      : nextSong.difficulties.includes('normal')
+                        ? 'normal'
+                        : nextSong.difficulties[0];
+                    setSelectedSong(nextSong);
+                    setSelectedDifficulty(nextDiff);
+                    setSelectedVariation('default');
+                    startSongWithOptionalCutscene(nextSong, nextDiff, 'default');
+                  }
+                : undefined
           }
           onOpenFreeplay={() => setShowFreeplay(true)}
           onExitToTitle={handleExitToTitle}
@@ -583,6 +916,47 @@ export default function App() {
         />
       )}
 
+      {showCommunity && (
+        <CommunityModal
+          activeChart={activeChart}
+          publishCandidate={publishCandidateChart}
+          onClearPublishCandidate={() => setPublishCandidateChart(null)}
+          onPlayCommunitySong={(song) => void playCommunitySongEntry(song, false)}
+          onPlayCommunityWeek={(week, songs) => void handlePlayCommunityWeek(week, songs)}
+          onClose={() => setShowCommunity(false)}
+        />
+      )}
+
+      {showMultiplayer && (
+        <MultiplayerModal
+          wsStatus={wsStatus}
+          myPlayerId={beatBattleClient.getPlayerId()}
+          room={bbRoom}
+          roomsList={bbRoomsList}
+          errorMsg={bbError}
+          profile={bbProfile}
+          onChangeProfile={(next) => {
+            setBbProfile(next);
+            saveBeatBattleProfile(next);
+            if (bbRoom) {
+              beatBattleClient.send({ type: 'update_profile', profile: next });
+            }
+          }}
+          onRefreshRooms={() => beatBattleClient.send({ type: 'list_rooms' })}
+          onCreateRoom={(opts) => beatBattleClient.send({ type: 'create_room', ...opts, profile: bbProfile })}
+          onJoinRoom={(roomId) => beatBattleClient.send({ type: 'join_room', roomId, profile: bbProfile })}
+          onLeaveRoom={() => beatBattleClient.send({ type: 'leave_room' })}
+          onSetRoomSong={(songId, difficulty, variation, keyCount) =>
+            beatBattleClient.send({ type: 'set_song', songId, difficulty, variation, keyCount })
+          }
+          onToggleReady={(ready) => beatBattleClient.send({ type: 'ready_toggle', ready })}
+          onStartMatch={() => beatBattleClient.send({ type: 'start_match' })}
+          onSendEmote={(emoteId) => beatBattleClient.send({ type: 'emote', emoteId })}
+          onRematch={() => beatBattleClient.send({ type: 'rematch' })}
+          onClose={() => setShowMultiplayer(false)}
+        />
+      )}
+
       {showEditor && activeChart && (
         <ChartEditor
           chart={activeChart}
@@ -595,6 +969,11 @@ export default function App() {
             } else {
               launchOfficialSong(selectedSong, selectedDifficulty, selectedVariation, updatedChart);
             }
+          }}
+          onPublishToCommunity={(updatedChart) => {
+            setPublishCandidateChart(updatedChart);
+            setShowEditor(false);
+            setShowCommunity(true);
           }}
           onClose={() => setShowEditor(false)}
         />

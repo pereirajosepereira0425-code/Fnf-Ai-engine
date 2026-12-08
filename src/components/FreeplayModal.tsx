@@ -7,8 +7,13 @@ import {
   clampYourMixDisplayKeys,
   MAX_KEY_COUNT,
   MIN_KEY_COUNT,
+  resolveYourMixKeySpec,
+  YOUR_MIX_777_DIGITS,
   YOUR_MIX_MAX_DISPLAY_KEYS,
   YOUR_MIX_MIN_DISPLAY_KEYS,
+  YOUR_MIX_QUINTILLION_STR,
+  YOUR_MIX_ULTRA_NINES_DIGITS,
+  YOUR_MIX_ULTRA_NINES_STR,
 } from '../engine/inputUtils';
 import type { DifficultyId, KeyCount, ParsedChart, SongCatalogEntry } from '../engine/types';
 import { Minus, Play, Plus, Upload, X } from 'lucide-react';
@@ -18,9 +23,9 @@ interface FreeplayModalProps {
   selectedDifficulty: DifficultyId;
   selectedVariation: string;
   keyCount: KeyCount;
-  yourMixKeys?: number;
+  yourMixKeys?: number | string;
   onChangeKeyCount: (kc: KeyCount) => void;
-  onChangeYourMixKeys?: (keys: number) => void;
+  onChangeYourMixKeys?: (keys: number | string) => void;
   onSelectSong: (song: SongCatalogEntry, difficulty: DifficultyId, variation: string) => void;
   onPlaySong: (song: SongCatalogEntry, difficulty: DifficultyId, variation: string) => void;
   onPlayCustomChart: (chart: ParsedChart, audioFiles: { inst?: File; voices?: File }) => void;
@@ -102,6 +107,7 @@ function formatFilterTabLabel(tab: string): string {
   if (tab === 'collab') return '🔥 Spaghetti Collab';
   if (tab === 'mods') return '🧩 All Mods';
   if (tab === 'mod-indiecross') return '😈 Indie Cross';
+  if (tab === 'mod-cruelwhispers') return '🌀 Cruel Whispers';
   if (tab === 'mod-davebambi') return '🌽 Dave & Bambi';
   if (tab === 'mod-babs') return '🐴 Babs Seed';
   if (tab === 'mod-sonic') return '🦔 Carlos Sonic.exe';
@@ -175,7 +181,7 @@ export function FreeplayModal({
     setVariation(v);
     setDifficulty(nextDiff);
     if (activeSong.id === 'sonibuild36' && v === 'your' && onChangeYourMixKeys) {
-      onChangeYourMixKeys(clampYourMixDisplayKeys(yourMixKeys));
+      onChangeYourMixKeys(resolveYourMixKeySpec(yourMixKeys).isUltraNines ? YOUR_MIX_ULTRA_NINES_STR : clampYourMixDisplayKeys(yourMixKeys));
     }
     onSelectSong(activeSong, nextDiff, v);
   };
@@ -229,21 +235,27 @@ export function FreeplayModal({
   };
 
   const isSoniYourMix = activeSong.id === 'sonibuild36' && variation === 'your';
-  const safeYourMixKeys = clampYourMixDisplayKeys(yourMixKeys);
+  const yourMixSpec = resolveYourMixKeySpec(yourMixKeys);
+  const safeYourMixKeys = yourMixSpec.numericClamp;
   const activeModeKeys = activeSong.githubMod?.keyCountOverride || keyCount;
   const displayKeyLabel = isSoniYourMix
-    ? `${safeYourMixKeys.toLocaleString('en-US')}K`
+    ? `${yourMixSpec.compactBadgeStr}K`
     : `${activeModeKeys}K`;
 
   const minYourLog = Math.log(YOUR_MIX_MIN_DISPLAY_KEYS);
   const maxYourLog = Math.log(YOUR_MIX_MAX_DISPLAY_KEYS);
-  const yourMixSliderPos =
-    safeYourMixKeys >= YOUR_MIX_MAX_DISPLAY_KEYS
-      ? 1000
-      : safeYourMixKeys <= YOUR_MIX_MIN_DISPLAY_KEYS
-        ? 0
-        : Math.round(((Math.log(safeYourMixKeys) - minYourLog) / (maxYourLog - minYourLog)) * 1000);
-  const sliderPosToYourMixKeys = (pos: number): number => {
+  const yourMixSliderPos = yourMixSpec.isQuintillion
+    ? 1002
+    : yourMixSpec.isUltraNines
+      ? 1001
+      : safeYourMixKeys >= YOUR_MIX_MAX_DISPLAY_KEYS
+        ? 1000
+        : safeYourMixKeys <= YOUR_MIX_MIN_DISPLAY_KEYS
+          ? 0
+          : Math.round(((Math.log(safeYourMixKeys) - minYourLog) / (maxYourLog - minYourLog)) * 1000);
+  const sliderPosToYourMixKeys = (pos: number): number | string => {
+    if (pos >= 1002) return YOUR_MIX_QUINTILLION_STR;
+    if (pos >= 1001) return YOUR_MIX_ULTRA_NINES_STR;
     if (pos >= 1000) return YOUR_MIX_MAX_DISPLAY_KEYS;
     if (pos <= 0) return YOUR_MIX_MIN_DISPLAY_KEYS;
     return clampYourMixDisplayKeys(Math.round(Math.exp(minYourLog + (pos / 1000) * (maxYourLog - minYourLog))));
@@ -484,7 +496,7 @@ export function FreeplayModal({
                     </span>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                     {[128, 10_000, 100_000_000, YOUR_MIX_MAX_DISPLAY_KEYS].map((preset) => (
                       <button
                         key={preset}
@@ -492,7 +504,7 @@ export function FreeplayModal({
                         data-testid={`yourmix-preset-${preset}`}
                         onClick={() => onChangeYourMixKeys?.(preset)}
                         className={`min-h-[36px] py-1 px-2 rounded-lg text-[11px] font-extrabold font-mono-num transition-colors cursor-pointer ${
-                          safeYourMixKeys === preset
+                          !yourMixSpec.isUltraNines && safeYourMixKeys === preset
                             ? 'bg-[#dc2626] text-white shadow-[0_0_10px_rgba(220,38,38,0.5)]'
                             : 'bg-[#2a1019] text-[#fca5a5] hover:bg-[#3d1623]'
                         }`}
@@ -500,6 +512,30 @@ export function FreeplayModal({
                         {preset.toLocaleString('en-US')}K
                       </button>
                     ))}
+                    <button
+                      type="button"
+                      data-testid="yourmix-preset-999max"
+                      onClick={() => onChangeYourMixKeys?.(YOUR_MIX_ULTRA_NINES_STR)}
+                      className={`min-h-[36px] py-1 px-2 rounded-lg text-[11px] font-extrabold font-mono-num transition-colors cursor-pointer ${
+                        yourMixSpec.isUltraNines
+                          ? 'bg-gradient-to-r from-[#dc2626] to-[#991b1b] text-white border border-[#ff8fa3] shadow-[0_0_14px_rgba(220,38,38,0.7)]'
+                          : 'bg-[#360d18] text-[#ffd6de] border border-[#dc2626]/40 hover:bg-[#4d1323]'
+                      }`}
+                    >
+                      999...9K ({YOUR_MIX_ULTRA_NINES_DIGITS}×9)
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="yourmix-preset-959q"
+                      onClick={() => onChangeYourMixKeys?.(YOUR_MIX_QUINTILLION_STR)}
+                      className={`sm:col-span-2 min-h-[36px] py-1 px-2 rounded-lg text-[11px] font-extrabold font-mono-num transition-colors cursor-pointer ${
+                        yourMixSpec.isQuintillion
+                          ? 'bg-gradient-to-r from-[#b91c1c] via-[#9333ea] to-[#dc2626] text-white border border-[#fde047] shadow-[0_0_16px_rgba(244,63,94,0.8)]'
+                          : 'bg-[#2e0c1f] text-[#fde68a] border border-[#f59e0b]/40 hover:bg-[#4a122e]'
+                      }`}
+                    >
+                      ⚡ 777-Digit Keys · 3× Notes · 30× BPM · 80× Mech
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-2">
@@ -508,7 +544,7 @@ export function FreeplayModal({
                       data-testid="yourmix-key-slider"
                       type="range"
                       min={0}
-                      max={1000}
+                      max={1002}
                       step={1}
                       value={yourMixSliderPos}
                       onChange={(e) =>
@@ -519,18 +555,24 @@ export function FreeplayModal({
                   </div>
 
                   <div className="flex items-center justify-between gap-2 text-[11px]">
-                    <span className="text-slate-400">Exact Keys (21 – 5,484,094,245):</span>
+                    <span className="text-slate-400">Exact Keys (21 – {YOUR_MIX_777_DIGITS} digits):</span>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       data-testid="yourmix-key-input"
                       aria-label="Your Mix Exact Key Count"
-                      min={YOUR_MIX_MIN_DISPLAY_KEYS}
-                      max={YOUR_MIX_MAX_DISPLAY_KEYS}
-                      value={safeYourMixKeys}
-                      onChange={(e) =>
-                        onChangeYourMixKeys?.(clampYourMixDisplayKeys(e.target.value))
-                      }
-                      className="w-40 rounded-lg bg-[#12060b] border border-[#dc2626]/40 px-2.5 py-1 text-right font-mono-num font-bold text-white outline-none focus:border-[#ff4d6d]"
+                      value={yourMixSpec.rawDigitsStr}
+                      onChange={(e) => {
+                        const clean = e.target.value.replace(/[^\d]/g, '').slice(0, YOUR_MIX_777_DIGITS);
+                        if (!clean) {
+                          onChangeYourMixKeys?.(YOUR_MIX_MIN_DISPLAY_KEYS);
+                        } else if (clean.length > 10) {
+                          onChangeYourMixKeys?.(clean);
+                        } else {
+                          onChangeYourMixKeys?.(clampYourMixDisplayKeys(clean));
+                        }
+                      }}
+                      className="w-44 rounded-lg bg-[#12060b] border border-[#dc2626]/40 px-2.5 py-1 text-right font-mono-num font-bold text-white outline-none focus:border-[#ff4d6d]"
                     />
                   </div>
                 </div>

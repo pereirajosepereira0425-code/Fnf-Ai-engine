@@ -2,20 +2,22 @@ import { useEffect, useRef } from 'react';
 import { loadImage, loadSparrowAtlas, loadText, resolveFnfUrl } from '../engine/assetLoader';
 import { getFramesByPrefix } from '../engine/sparrowParser';
 import { drawSparrowFrame } from '../engine/sparrowRenderer';
-import { YOUR_MIX_MAX_DISPLAY_KEYS } from '../engine/inputUtils';
+import { resolveYourMixKeySpec, YOUR_MIX_MAX_DISPLAY_KEYS } from '../engine/inputUtils';
 import type { DifficultyId, KeyCount, SongCatalogEntry } from '../engine/types';
-import { SlidersHorizontal, Music2, Grid3X3, Play } from 'lucide-react';
+import { SlidersHorizontal, Music2, Grid3X3, Play, Globe, Swords } from 'lucide-react';
 
 interface TitleScreenProps {
   selectedSong: SongCatalogEntry;
   selectedDifficulty: DifficultyId;
   selectedVariation: string;
   keyCount: KeyCount;
-  yourMixKeys?: number;
+  yourMixKeys?: number | string;
   onStartGame: () => void;
   onStartRandomizer: () => void;
   onOpenFreeplay: () => void;
   onOpenEditor: () => void;
+  onOpenCommunity: () => void;
+  onOpenMultiplayer: () => void;
   onOpenSettings: () => void;
   onUnlockAudio: () => void;
   hasOpenModal: boolean;
@@ -31,6 +33,8 @@ export function TitleScreen({
   onStartRandomizer,
   onOpenFreeplay,
   onOpenEditor,
+  onOpenCommunity,
+  onOpenMultiplayer,
   onOpenSettings,
   onUnlockAudio,
   hasOpenModal,
@@ -210,7 +214,7 @@ export function TitleScreen({
         </div>
 
         {/* Bottom-left launch cluster leaving top-left logo & right GF completely unobstructed */}
-        <div className="max-w-lg mt-auto mb-3 sm:mb-6 pointer-events-auto">
+        <div className="max-w-xl mt-auto mb-3 sm:mb-6 pointer-events-auto">
           <div className="mb-3 flex flex-wrap items-center gap-2 text-xs sm:text-sm text-slate-300">
             <span className="font-semibold text-white">{selectedSong.name}</span>
             <span aria-hidden="true">·</span>
@@ -232,7 +236,7 @@ export function TitleScreen({
             <span aria-hidden="true">·</span>
             <span className="text-[#f9cf51] font-mono-num font-bold">
               {selectedSong.id === 'sonibuild36' && selectedVariation === 'your'
-                ? `${yourMixKeys.toLocaleString('en-US')}K`
+                ? `${resolveYourMixKeySpec(yourMixKeys).compactBadgeStr}K`
                 : `${keyCount}K`}
             </span>
           </div>
@@ -280,7 +284,27 @@ export function TitleScreen({
                 <circle cx="8.5" cy="15.5" r="1.5" fill="currentColor" />
                 <circle cx="15.5" cy="15.5" r="1.5" fill="currentColor" />
               </svg>
-              <span>🎲 Randomizer</span>
+              <span>Randomizer</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="community-btn"
+              onClick={onOpenCommunity}
+              className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-[#112333] px-4 sm:px-5 py-3 text-sm font-extrabold text-[#7dd3fc] border border-[#31b0d1]/40 hover:bg-[#173147] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Globe className="w-4 h-4 text-[#31b0d1]" />
+              <span>Community</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="beat-battle-btn"
+              onClick={onOpenMultiplayer}
+              className="min-h-[48px] inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#b91c1c] to-[#d97706] px-4 sm:px-5 py-3 text-sm font-extrabold text-white shadow-[0_4px_0_#7f1d1d] hover:brightness-110 active:translate-y-0.5 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Swords className="w-4 h-4" />
+              <span>Beat Battle</span>
             </button>
           </div>
         </div>

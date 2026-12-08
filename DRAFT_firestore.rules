@@ -1,0 +1,228 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidCommunitySong(data) {
+      return data.keys().hasAll([
+        'title', 'artist', 'charter', 'difficulty', 'bpm', 'scrollSpeed',
+        'keyCount', 'stageId', 'playerId', 'opponentId', 'girlfriendId',
+        'durationMs', 'noteCount', 'compactNotes', 'events',
+        'authorUid', 'authorName', 'likesCount', 'playsCount', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'title', 'artist', 'charter', 'difficulty', 'bpm', 'scrollSpeed',
+        'keyCount', 'stageId', 'playerId', 'opponentId', 'girlfriendId',
+        'durationMs', 'noteCount', 'sourceSongId', 'sourceVariation',
+        'instUrl', 'voicesUrl', 'compactNotes', 'events',
+        'authorUid', 'authorName', 'authorPhotoUrl',
+        'likesCount', 'playsCount', 'createdAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+      && data.artist is string && data.artist.size() >= 1 && data.artist.size() <= 100
+      && data.charter is string && data.charter.size() >= 1 && data.charter.size() <= 100
+      && data.difficulty is string && data.difficulty.size() >= 1 && data.difficulty.size() <= 32
+      && data.bpm is number && data.bpm >= 10 && data.bpm <= 10000
+      && data.scrollSpeed is number && data.scrollSpeed >= 0.1 && data.scrollSpeed <= 20
+      && data.keyCount is number && data.keyCount >= 1 && data.keyCount <= 512
+      && data.stageId is string && data.stageId.size() >= 1 && data.stageId.size() <= 64
+      && data.playerId is string && data.playerId.size() >= 1 && data.playerId.size() <= 64
+      && data.opponentId is string && data.opponentId.size() >= 1 && data.opponentId.size() <= 64
+      && data.girlfriendId is string && data.girlfriendId.size() >= 1 && data.girlfriendId.size() <= 64
+      && data.durationMs is number && data.durationMs >= 1000 && data.durationMs <= 3600000
+      && data.noteCount is number && data.noteCount >= 0 && data.noteCount <= 50000
+      && (!('sourceSongId' in data) || (data.sourceSongId is string && data.sourceSongId.size() <= 64))
+      && (!('sourceVariation' in data) || (data.sourceVariation is string && data.sourceVariation.size() <= 32))
+      && (!('instUrl' in data) || (data.instUrl is string && data.instUrl.size() <= 500))
+      && (!('voicesUrl' in data) || (data.voicesUrl is string && data.voicesUrl.size() <= 500))
+      && data.compactNotes is list && data.compactNotes.size() <= 4500
+      && (data.compactNotes.size() == 0 || data.compactNotes[0] is map)
+      && data.events is list && data.events.size() <= 300
+      && (data.events.size() == 0 || data.events[0] is map)
+      && isValidId(data.authorUid)
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+      && (!('authorPhotoUrl' in data) || (data.authorPhotoUrl is string && data.authorPhotoUrl.size() <= 500))
+      && data.likesCount is number && data.likesCount >= 0
+      && data.playsCount is number && data.playsCount >= 0
+      && data.createdAt is timestamp;
+    }
+
+    function isValidCommunityWeek(data) {
+      return data.keys().hasAll([
+        'title', 'description', 'bannerColor', 'songIds', 'songSummaries',
+        'authorUid', 'authorName', 'likesCount', 'playsCount', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'title', 'description', 'bannerColor', 'songIds', 'songSummaries',
+        'authorUid', 'authorName', 'authorPhotoUrl',
+        'likesCount', 'playsCount', 'createdAt'
+      ])
+      && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+      && data.description is string && data.description.size() <= 400
+      && data.bannerColor is string && data.bannerColor.size() >= 4 && data.bannerColor.size() <= 24
+      && data.songIds is list && data.songIds.size() >= 1 && data.songIds.size() <= 8
+      && data.songIds[0] is string
+      && data.songSummaries is list && data.songSummaries.size() >= 1 && data.songSummaries.size() <= 8
+      && data.songSummaries[0] is map
+      && isValidId(data.authorUid)
+      && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
+      && (!('authorPhotoUrl' in data) || (data.authorPhotoUrl is string && data.authorPhotoUrl.size() <= 500))
+      && data.likesCount is number && data.likesCount >= 0
+      && data.playsCount is number && data.playsCount >= 0
+      && data.createdAt is timestamp;
+    }
+
+    function isValidCommunityLike(data) {
+      return data.keys().hasAll(['userId', 'targetType', 'targetId', 'createdAt'])
+      && data.keys().hasOnly(['userId', 'targetType', 'targetId', 'createdAt'])
+      && isValidId(data.userId)
+      && (data.targetType == 'song' || data.targetType == 'week')
+      && isValidId(data.targetId)
+      && data.createdAt is timestamp;
+    }
+
+    match /test/connection {
+      allow get: if true;
+    }
+
+    match /community_songs/{songId} {
+      allow get: if isValidId(songId);
+      allow list: if request.query.limit <= 50;
+
+      allow create: if isVerifiedUser()
+        && isValidId(songId)
+        && isValidCommunitySong(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().playsCount == 0
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(songId)
+        && isValidCommunitySong(incoming())
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            existing().authorUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'artist', 'charter', 'difficulty', 'compactNotes', 'events', 'noteCount'])
+          )
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['playsCount'])
+            && incoming().playsCount == existing().playsCount + 1
+          )
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount'])
+            && (
+              (
+                incoming().likesCount == existing().likesCount + 1
+                && !exists(/databases/$(database)/documents/community_likes/$(('song_' + songId + '_' + request.auth.uid)))
+                && existsAfter(/databases/$(database)/documents/community_likes/$(('song_' + songId + '_' + request.auth.uid)))
+              )
+              || (
+                incoming().likesCount == existing().likesCount - 1
+                && existing().likesCount >= 1
+                && exists(/databases/$(database)/documents/community_likes/$(('song_' + songId + '_' + request.auth.uid)))
+                && !existsAfter(/databases/$(database)/documents/community_likes/$(('song_' + songId + '_' + request.auth.uid)))
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(songId)
+        && existing().authorUid == request.auth.uid;
+    }
+
+    match /community_weeks/{weekId} {
+      allow get: if isValidId(weekId);
+      allow list: if request.query.limit <= 50;
+
+      allow create: if isVerifiedUser()
+        && isValidId(weekId)
+        && isValidCommunityWeek(incoming())
+        && incoming().authorUid == request.auth.uid
+        && incoming().likesCount == 0
+        && incoming().playsCount == 0
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(weekId)
+        && isValidCommunityWeek(incoming())
+        && incoming().authorUid == existing().authorUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (
+            existing().authorUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'bannerColor', 'songIds', 'songSummaries'])
+          )
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['playsCount'])
+            && incoming().playsCount == existing().playsCount + 1
+          )
+          ||
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likesCount'])
+            && (
+              (
+                incoming().likesCount == existing().likesCount + 1
+                && !exists(/databases/$(database)/documents/community_likes/$(('week_' + weekId + '_' + request.auth.uid)))
+                && existsAfter(/databases/$(database)/documents/community_likes/$(('week_' + weekId + '_' + request.auth.uid)))
+              )
+              || (
+                incoming().likesCount == existing().likesCount - 1
+                && existing().likesCount >= 1
+                && exists(/databases/$(database)/documents/community_likes/$(('week_' + weekId + '_' + request.auth.uid)))
+                && !existsAfter(/databases/$(database)/documents/community_likes/$(('week_' + weekId + '_' + request.auth.uid)))
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(weekId)
+        && existing().authorUid == request.auth.uid;
+    }
+
+    match /community_likes/{likeId} {
+      allow get: if isSignedIn() && isValidId(likeId) && existing().userId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(likeId)
+        && isValidCommunityLike(incoming())
+        && incoming().userId == request.auth.uid
+        && likeId == (incoming().targetType + '_' + incoming().targetId + '_' + request.auth.uid)
+        && incoming().createdAt == request.time;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(likeId)
+        && existing().userId == request.auth.uid;
+    }
+  }
+}

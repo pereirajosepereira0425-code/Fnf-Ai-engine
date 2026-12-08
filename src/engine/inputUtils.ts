@@ -11,7 +11,15 @@ export const MIN_KEY_COUNT = 1;
 export const MAX_KEY_COUNT = 20;
 export const YOUR_MIX_MIN_DISPLAY_KEYS = 21;
 export const YOUR_MIX_MAX_DISPLAY_KEYS = 5_484_094_245;
-export const YOUR_MIX_MAX_ENGINE_LANES = 128;
+export const YOUR_MIX_ULTRA_NINES_DIGITS = 285;
+export const YOUR_MIX_ULTRA_NINES_STR = '9'.repeat(YOUR_MIX_ULTRA_NINES_DIGITS);
+export const YOUR_MIX_777_DIGITS = 777;
+export const YOUR_MIX_QUINTILLION_STR = '959230691832896683980'.repeat(37); // exact 777 digits
+export const YOUR_MIX_QUINTILLION_BPM_DISPLAY = '164,522,827,350';
+export const YOUR_MIX_STANDARD_ENGINE_LANES = 128;
+export const YOUR_MIX_MAX_ENGINE_LANES = 512;
+export const YOUR_MIX_TARGET_NOTES = 700_000_000_000_000;
+export const YOUR_MIX_QUINTILLION_TARGET_NOTES = 2_100_000_000_000_000;
 
 export function clampKeyCount(raw: unknown): KeyCount {
   const n = Number(raw);
@@ -20,20 +28,162 @@ export function clampKeyCount(raw: unknown): KeyCount {
 }
 
 export function clampYourMixDisplayKeys(raw: unknown): number {
+  if (typeof raw === 'string') {
+    const digits = raw.replace(/[,\s_]/g, '');
+    if (digits === YOUR_MIX_ULTRA_NINES_STR || (/^\d+$/.test(digits) && digits.length > 10)) {
+      return YOUR_MIX_MAX_DISPLAY_KEYS;
+    }
+    const n = Number(digits);
+    if (!Number.isFinite(n)) return YOUR_MIX_MAX_DISPLAY_KEYS;
+    return Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_MAX_DISPLAY_KEYS, Math.round(n)));
+  }
   const n = Number(raw);
   if (!Number.isFinite(n)) return YOUR_MIX_MAX_DISPLAY_KEYS;
   return Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_MAX_DISPLAY_KEYS, Math.round(n)));
 }
 
-export function resolveYourMixEngineLanes(displayKeys: number): KeyCount {
-  const safe = clampYourMixDisplayKeys(displayKeys);
-  return Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_MAX_ENGINE_LANES, safe));
+export interface YourMixKeySpec {
+  numericClamp: number;
+  rawDigitsStr: string;
+  formattedStr: string;
+  compactBadgeStr: string;
+  engineLanes: KeyCount;
+  isUltraNines: boolean;
+  isQuintillion: boolean;
+  notesTarget: number;
+}
+
+export function resolveYourMixKeySpec(raw: unknown): YourMixKeySpec {
+  if (typeof raw === 'string') {
+    if (/\(777\s*d(?:igits)?/i.test(raw)) {
+      return {
+        numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+        rawDigitsStr: YOUR_MIX_QUINTILLION_STR,
+        formattedStr: `${YOUR_MIX_QUINTILLION_STR.slice(0, 21)}... (${YOUR_MIX_777_DIGITS} digits)`,
+        compactBadgeStr: `${YOUR_MIX_QUINTILLION_STR.slice(0, 15)}... (${YOUR_MIX_777_DIGITS}d · 3×N · 30×BPM)`,
+        engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
+        isUltraNines: false,
+        isQuintillion: true,
+        notesTarget: YOUR_MIX_QUINTILLION_TARGET_NOTES,
+      };
+    }
+    const clean = raw.replace(/[,\s_]/g, '');
+    if (/^\d+$/.test(clean) && clean.length >= 2) {
+      if (clean === YOUR_MIX_QUINTILLION_STR || clean.length >= YOUR_MIX_777_DIGITS) {
+        const capped = clean.slice(0, YOUR_MIX_777_DIGITS);
+        return {
+          numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+          rawDigitsStr: capped,
+          formattedStr: `${capped.slice(0, 21)}... (${capped.length} digits)`,
+          compactBadgeStr: `${capped.slice(0, 15)}... (${capped.length}d · 3×N · 30×BPM)`,
+          engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
+          isUltraNines: false,
+          isQuintillion: true,
+          notesTarget: YOUR_MIX_QUINTILLION_TARGET_NOTES,
+        };
+      }
+      if (clean === YOUR_MIX_ULTRA_NINES_STR || (clean.length >= YOUR_MIX_ULTRA_NINES_DIGITS && clean.length < YOUR_MIX_777_DIGITS)) {
+        const isUltra = clean === YOUR_MIX_ULTRA_NINES_STR;
+        return {
+          numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+          rawDigitsStr: clean,
+          formattedStr: clean,
+          compactBadgeStr: isUltra
+            ? `999999999999999999999999... (${YOUR_MIX_ULTRA_NINES_DIGITS}×9)`
+            : `${clean.slice(0, 18)}... (${clean.length}d)`,
+          engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
+          isUltraNines: isUltra,
+          isQuintillion: false,
+          notesTarget: YOUR_MIX_TARGET_NOTES,
+        };
+      }
+      const asNum = Number(clean);
+      if (Number.isFinite(asNum) && asNum <= YOUR_MIX_MAX_DISPLAY_KEYS) {
+        const clamped = Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.round(asNum));
+        const fmt = clamped.toLocaleString('en-US');
+        return {
+          numericClamp: clamped,
+          rawDigitsStr: String(clamped),
+          formattedStr: fmt,
+          compactBadgeStr: fmt,
+          engineLanes: Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_STANDARD_ENGINE_LANES, clamped)),
+          isUltraNines: false,
+          isQuintillion: false,
+          notesTarget: YOUR_MIX_TARGET_NOTES,
+        };
+      }
+      // Multi-digit integer > 10 digits (> 5,484,094,245): unlock 512 single-pixel laser lanes
+      return {
+        numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+        rawDigitsStr: clean,
+        formattedStr: clean.length <= 24 ? clean.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : clean,
+        compactBadgeStr: clean.length > 24 ? `${clean.slice(0, 18)}... (${clean.length}d)` : clean.replace(/\B(?=(\d{3})+(?!\d))/g, ','),
+        engineLanes: clean.length > 10 ? YOUR_MIX_MAX_ENGINE_LANES : YOUR_MIX_STANDARD_ENGINE_LANES,
+        isUltraNines: false,
+        isQuintillion: false,
+        notesTarget: YOUR_MIX_TARGET_NOTES,
+      };
+    }
+  }
+  const safe = clampYourMixDisplayKeys(raw);
+  const fmt = safe.toLocaleString('en-US');
+  return {
+    numericClamp: safe,
+    rawDigitsStr: String(safe),
+    formattedStr: fmt,
+    compactBadgeStr: fmt,
+    engineLanes: Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_STANDARD_ENGINE_LANES, safe)),
+    isUltraNines: false,
+    isQuintillion: false,
+    notesTarget: YOUR_MIX_TARGET_NOTES,
+  };
+}
+
+export function resolveYourMixEngineLanes(displayKeys: number | string): KeyCount {
+  return resolveYourMixKeySpec(displayKeys).engineLanes;
 }
 
 export function clampEngineKeyCount(raw: unknown): KeyCount {
   const n = Number(raw);
   if (!Number.isFinite(n)) return 4;
   return Math.max(MIN_KEY_COUNT, Math.min(YOUR_MIX_MAX_ENGINE_LANES, Math.round(n)));
+}
+
+/**
+ * Scales genuine hit counts in SoniBuild36 Your Mix proportionally toward the 700,000,000,000,000 target.
+ */
+export function computeYourMixScaledHits(
+  rawHits: number,
+  totalPlayerNotes: number,
+  targetDisplayTotal = YOUR_MIX_TARGET_NOTES
+): number {
+  if (rawHits <= 0) return 0;
+  const safeTotal = Math.max(1, totalPlayerNotes);
+  if (rawHits >= safeTotal) return targetDisplayTotal;
+  return Math.max(1, Math.round((rawHits / safeTotal) * targetDisplayTotal));
+}
+
+/**
+ * Determines exact Botplay Jump/Duck/Release behavior for Cruel Whispers Oblivion (`vorex`)
+ * so Botplay ONLY holds Jump or Duck during active hazards / Hold QTEs and releases immediately afterward.
+ */
+export function resolveVorexBotAction(
+  attack: { active: boolean; kind: 'jump' | 'duck'; elapsedMs: number; impactMs: number; hitEvaluated: boolean } | null,
+  qteMode: 'hold' | 'mash' | null,
+  qteProgress: number
+): 'jump' | 'duck' | 'release' {
+  if (attack && attack.active) {
+    if (!attack.hitEvaluated && attack.elapsedMs >= attack.impactMs - 240) {
+      return attack.kind;
+    }
+    if (attack.hitEvaluated && attack.elapsedMs < attack.impactMs + 130) {
+      return attack.kind;
+    }
+  }
+  if (qteMode === 'hold' && qteProgress < 100) {
+    return 'jump';
+  }
+  return 'release';
 }
 
 export interface LaneVisualSpec {
@@ -279,6 +429,24 @@ export function getStrumlineMetrics(
   middlescroll: boolean
 ): StrumlineMetrics {
   const kc = clampEngineKeyCount(keyCount);
+  if (kc > YOUR_MIX_STANDARD_ENGINE_LANES) {
+    const groupSpan = kc - 1; // 1.0px exact spacing per single-pixel lane!
+    if (middlescroll) {
+      return {
+        spacing: 1,
+        noteScale: 0.015,
+        playerBaseX: (virtualWidth - groupSpan) * 0.5,
+        opponentBaseX: 32,
+      };
+    }
+    const margin = 32;
+    return {
+      spacing: 1,
+      noteScale: 0.015,
+      playerBaseX: virtualWidth - margin - groupSpan,
+      opponentBaseX: margin,
+    };
+  }
   if (kc > MAX_KEY_COUNT) {
     if (middlescroll) {
       const midSpan = 960;
@@ -570,6 +738,11 @@ export function computeCameraFocusTarget(params: {
     return { x: 700, y: 360 };
   }
 
+  if (stageId === 'vorex') {
+    const panX = target === 'dad' ? -60 : target === 'bf' ? 60 : 0;
+    return { x: 640 + panX, y: 375 };
+  }
+
   if (stageId === 'sserafim') {
     const baseMidX = 460;
     const baseMidY = 290;
@@ -628,14 +801,20 @@ export function resolveTargetKeyCount(
 }
 
 /**
- * Resolves the active lane count for gameplay, unlocking up to 128 real lanes exclusively
- * when `yourMixMode` is active while leaving standard songs strictly on 1K..20K.
+ * Resolves the active lane count for gameplay, unlocking 128 real lanes (or 512 single-pixel lanes in Ultra-Nines mode)
+ * exclusively when `yourMixMode` is active while leaving standard songs strictly on 1K..20K.
  */
 export function resolveActiveKeyCountForChart(
-  chart: { keyCount?: KeyCount; yourMixMode?: boolean; yourMixKeyCount?: number } | null | undefined,
+  chart: { keyCount?: KeyCount; yourMixMode?: boolean; yourMixKeyCount?: number; displayKeysCount?: string } | null | undefined,
   userKeyCount: KeyCount | undefined
 ): KeyCount {
   if (chart?.yourMixMode) {
+    if (chart.displayKeysCount) {
+      return resolveYourMixEngineLanes(chart.displayKeysCount);
+    }
+    if (chart.keyCount && chart.keyCount > MAX_KEY_COUNT) {
+      return clampEngineKeyCount(chart.keyCount);
+    }
     return resolveYourMixEngineLanes(chart.yourMixKeyCount ?? YOUR_MIX_MAX_DISPLAY_KEYS);
   }
   return resolveTargetKeyCount(chart?.keyCount, userKeyCount);
@@ -810,12 +989,54 @@ export function shouldBotplayTriggerCupAttack(
 }
 
 /**
+ * Resolves the directional sing animation name for a character, automatically falling back
+ * to `-alt` (e.g. Scootaloo in Babs Seed who only defines `singLEFT-alt` .. `singRIGHT-alt`).
+ */
+export function resolveCharacterSingAnim(
+  animations: ReadonlyArray<{ name: string }> | undefined,
+  dir: NoteDirection,
+  preferAlt = false,
+  stancePrefix = ''
+): string {
+  const baseMap: Record<NoteDirection, string> = {
+    0: 'singLEFT',
+    1: 'singDOWN',
+    2: 'singUP',
+    3: 'singRIGHT',
+  };
+  const base = baseMap[dir] ?? 'singLEFT';
+  const list = animations || [];
+  if (stancePrefix) {
+    const stanced = `${stancePrefix}${base}`;
+    if (list.some((a) => a.name === stanced)) return stanced;
+  }
+  const alt = `${base}-alt`;
+  const hasBase = list.some((a) => a.name === base);
+  const hasAlt = list.some((a) => a.name === alt);
+  if (preferAlt) {
+    if (hasAlt) return alt;
+    if (hasBase) return base;
+  } else {
+    if (hasBase) return base;
+    if (hasAlt) return alt;
+  }
+  return base;
+}
+
+/**
  * Returns true if a note kind is a hazard/mine that hurts the player if hit (so Botplay must skip it).
  */
 export function isHazardMineKind(kind?: string): boolean {
   if (!kind) return false;
   const k = kind.toLowerCase();
-  return k === 'hurt' || k === 'mine' || k === 'blue_bone' || k.includes('mine');
+  return (
+    k === 'hurt' ||
+    k === 'mine' ||
+    k === 'blue_bone' ||
+    k === 'warp note' ||
+    k.includes('warp') ||
+    k.includes('mine')
+  );
 }
 
 /**
@@ -851,8 +1072,10 @@ export function computeStrumlineScrollSpeed(
 export function generateSoniYourMixNotes(
   sourceNotesOrDuration: ChartNote[] | number,
   maybeDurationMs?: number,
-  rawKeyCount: KeyCount = YOUR_MIX_MAX_ENGINE_LANES
+  rawKeyCount: KeyCount = YOUR_MIX_MAX_ENGINE_LANES,
+  options?: { isQuintillion?: boolean }
 ): ChartNote[] {
+  const isQuintillion = Boolean(options?.isQuintillion);
   const sourceNotes = Array.isArray(sourceNotesOrDuration) ? sourceNotesOrDuration : [];
   const rawDur = Array.isArray(sourceNotesOrDuration)
     ? (maybeDurationMs ?? 185000)
@@ -894,36 +1117,75 @@ export function generateSoniYourMixNotes(
         });
       }
     }
+    if (anchors.length === 0) return;
 
     const prefix = isPlayer ? 'ym-p' : 'ym-o';
-    const maxNotesForSide = 7800;
-    let sideCount = 0;
-    let sweepCursor = isPlayer ? 0 : Math.floor(kc * 0.5);
+    const isSinglePixelUltra = kc > YOUR_MIX_STANDARD_ENGINE_LANES;
+    // 777-digit mode has a genuine 3.0x total side budget vs 512-lane ultra mode (46,500 vs 15,500)
+    const sideBudget = isQuintillion ? 46500 : isSinglePixelUltra ? 15500 : 8000;
 
-    for (let aIdx = 0; aIdx < anchors.length && sideCount < maxNotesForSide; aIdx++) {
-      const cur = anchors[aIdx];
+    // Pre-plan every anchor's singing span and stream ticks so budget covers 0% -> 100% of the song with ZERO early cutoff
+    const plans = anchors.map((cur, aIdx) => {
       const next = anchors[aIdx + 1];
-      const nextT = next ? next.timeMs : Math.min(safeDur - 400, cur.timeMs + Math.max(160, cur.sustainMs));
+      const nextT = next ? next.timeMs : Math.min(safeDur - 300, cur.timeMs + Math.max(180, cur.sustainMs));
       const gapToNext = Math.max(0, nextT - cur.timeMs);
-
-      // Keep strictly inside singing envelope: sustain duration, rapid sung phrase (<=230ms gap), or crisp staccato tail
       const hasSustain = cur.sustainMs > 25;
       const phraseEnd = hasSustain
-        ? Math.min(cur.timeMs + cur.sustainMs, nextT - 16)
-        : gapToNext <= 230
-          ? nextT - 14
-          : Math.min(cur.timeMs + 72, nextT - 16);
-
+        ? Math.min(cur.timeMs + cur.sustainMs, nextT - 14)
+        : gapToNext <= 240
+          ? nextT - 12
+          : Math.min(cur.timeMs + 80, nextT - 14);
       const spanEnd = Math.max(cur.timeMs, phraseEnd);
-      const stepMs = hasSustain ? 26 : gapToNext <= 150 ? 28 : 30;
+      const stepMs = isQuintillion
+        ? (hasSustain ? 10 : gapToNext <= 150 ? 12 : 14)
+        : isSinglePixelUltra
+          ? (hasSustain ? 18 : gapToNext <= 150 ? 20 : 24)
+          : (hasSustain ? 26 : gapToNext <= 150 ? 28 : 30);
+      const rawTicks = spanEnd > cur.timeMs ? Math.max(1, Math.floor((spanEnd - cur.timeMs) / stepMs)) : 0;
+      const desiredOnset = isQuintillion
+        ? Math.min(kc, 18 + cur.chordWeight * 4 + (hasSustain ? 6 : 0))
+        : isSinglePixelUltra
+          ? Math.min(kc, 10 + cur.chordWeight * 3 + (hasSustain ? 4 : 0))
+          : Math.min(kc, Math.max(2, Math.min(4, cur.chordWeight + (hasSustain ? 2 : 1))));
+      const desiredPair = isQuintillion
+        ? (hasSustain ? 9 : 6)
+        : isSinglePixelUltra
+          ? (hasSustain ? 5 : 3)
+          : (hasSustain && kc >= 8 ? 2 : 1);
+      return { cur, aIdx, spanEnd, stepMs, hasSustain, rawTicks, desiredOnset, desiredPair };
+    });
 
-      // Exact vocal onset: dense multi-lane chord across active keyCount
-      const onsetChordSize = Math.min(kc, Math.max(2, Math.min(4, cur.chordWeight + (hasSustain ? 2 : 1))));
-      const baseAnchorLane = (cur.dir + (aIdx * 3)) % kc;
+    // Reserve onset budget across ALL anchors first, then distribute stream budget evenly by rawTicks
+    const totalDesiredOnsets = plans.reduce((acc, p) => acc + p.desiredOnset, 0);
+    const maxOnsetBudget = Math.floor(sideBudget * 0.42);
+    const onsetScale = totalDesiredOnsets > maxOnsetBudget ? maxOnsetBudget / Math.max(1, totalDesiredOnsets) : 1;
+
+    let totalReservedOnsets = 0;
+    const allocOnsets = plans.map((p) => {
+      const n = Math.max(1, Math.min(kc, Math.round(p.desiredOnset * onsetScale)));
+      totalReservedOnsets += n;
+      return n;
+    });
+
+    const streamBudget = Math.max(0, sideBudget - totalReservedOnsets);
+    const totalDesiredStreamNotes = plans.reduce((acc, p) => acc + p.rawTicks * p.desiredPair, 0);
+    const streamScale =
+      totalDesiredStreamNotes > streamBudget
+        ? streamBudget / Math.max(1, totalDesiredStreamNotes)
+        : 1;
+
+    let sideCount = 0;
+    let sweepCursor = isPlayer ? 0 : Math.floor(kc * 0.5);
+    let fractionalStreamCarry = 0;
+
+    for (let i = 0; i < plans.length; i++) {
+      const { cur, aIdx, spanEnd, stepMs, rawTicks, desiredPair } = plans[i];
+      const onsetCount = Math.min(kc, allocOnsets[i]);
+      const baseAnchorLane = (cur.dir + aIdx * (isSinglePixelUltra ? 13 : 3)) % kc;
       const usedAtOnset = new Set<number>();
 
-      for (let c = 0; c < onsetChordSize; c++) {
-        const localLane = (baseAnchorLane + c * Math.max(1, Math.floor(kc / onsetChordSize))) % kc;
+      for (let c = 0; c < onsetCount && sideCount < sideBudget; c++) {
+        const localLane = (baseAnchorLane + c * Math.max(1, Math.floor(kc / Math.max(1, onsetCount)))) % kc;
         if (usedAtOnset.has(localLane)) continue;
         usedAtOnset.add(localLane);
         const dir = dirs[localLane] ?? cur.dir;
@@ -947,36 +1209,56 @@ export function generateSoniYourMixNotes(
         sideCount++;
       }
 
-      // Overcharted trill / staircase stream STRICTLY within active singing [t + stepMs .. spanEnd]
-      let subIdx = 0;
-      for (let subT = cur.timeMs + stepMs; subT <= spanEnd && sideCount < maxNotesForSide; subT += stepMs) {
-        const t = Math.round(subT);
-        const primaryLocal = (sweepCursor + subIdx) % kc;
-        const pairCount = hasSustain && subIdx % 2 === 0 && kc >= 8 ? 2 : 1;
-        for (let p = 0; p < pairCount; p++) {
-          const localLane = (primaryLocal + p * Math.max(1, Math.floor(kc / 2))) % kc;
-          const dir = dirs[localLane] ?? ((localLane % 4) as NoteDirection);
-          const lane = isPlayer ? localLane : kc + localLane;
-          notes.push({
-            id: `${prefix}-st-${aIdx}-${subIdx}-${p}-${t}-${lane}`,
-            timeMs: t,
-            lane,
-            direction: dir,
-            isPlayer,
-            sustainLengthMs: 0,
-            kind: 'normal',
-            hit: false,
-            missed: false,
-            sustainProgressMs: 0,
-            holding: false,
-            sustainCompleted: false,
-          });
-          if (isPlayer) markPlayerLane(localLane, t);
-          sideCount++;
+      if (rawTicks > 0 && streamBudget > 0 && sideCount < sideBudget) {
+        const targetStreamForAnchor = rawTicks * desiredPair * streamScale + fractionalStreamCarry;
+        const anchorStreamCap = Math.min(
+          sideBudget - sideCount,
+          Math.max(0, Math.floor(targetStreamForAnchor))
+        );
+        fractionalStreamCarry = Math.max(0, targetStreamForAnchor - anchorStreamCap);
+
+        let anchorStreamWritten = 0;
+        let subIdx = 0;
+        const activeSpan = Math.max(stepMs, spanEnd - cur.timeMs);
+        const effectiveStep =
+          anchorStreamCap > 0
+            ? Math.max(stepMs, activeSpan / Math.max(1, Math.ceil(anchorStreamCap / desiredPair)))
+            : stepMs;
+
+        for (
+          let subT = cur.timeMs + stepMs;
+          subT <= spanEnd && anchorStreamWritten < anchorStreamCap && sideCount < sideBudget;
+          subT += effectiveStep
+        ) {
+          const t = Math.round(subT);
+          const primaryLocal = (sweepCursor + subIdx * (isSinglePixelUltra ? 5 : 1)) % kc;
+          const pairCount = Math.min(desiredPair, anchorStreamCap - anchorStreamWritten);
+          for (let p = 0; p < pairCount && sideCount < sideBudget; p++) {
+            const localLane = (primaryLocal + p * Math.max(1, Math.floor(kc / Math.max(1, pairCount)))) % kc;
+            const dir = dirs[localLane] ?? ((localLane % 4) as NoteDirection);
+            const lane = isPlayer ? localLane : kc + localLane;
+            notes.push({
+              id: `${prefix}-st-${aIdx}-${subIdx}-${p}-${t}-${lane}`,
+              timeMs: t,
+              lane,
+              direction: dir,
+              isPlayer,
+              sustainLengthMs: 0,
+              kind: 'normal',
+              hit: false,
+              missed: false,
+              sustainProgressMs: 0,
+              holding: false,
+              sustainCompleted: false,
+            });
+            if (isPlayer) markPlayerLane(localLane, t);
+            sideCount++;
+            anchorStreamWritten++;
+          }
+          subIdx++;
         }
-        subIdx++;
+        sweepCursor = (sweepCursor + Math.max(1, subIdx) * (isSinglePixelUltra ? 3 : 1) + 1) % kc;
       }
-      sweepCursor = (sweepCursor + Math.max(1, subIdx) + 1) % kc;
     }
   };
 
@@ -1018,18 +1300,23 @@ export function generateSoniYourMixNotes(
     );
   }
 
-  // Insert sparse non-overlapping 'hurt' mines on player lanes during active BF vocal phrases
+  // Insert non-overlapping hazard/special mechanics distributed across the FULL song (80x boost in 777-digit mode!)
   const playerNormals = notes.filter((n) => n.isPlayer);
+  const mechCap = isQuintillion ? 3600 : 480;
+  const mechStride = Math.max(1, Math.floor(playerNormals.length / Math.max(1, mechCap)));
+  const mechPool = isQuintillion
+    ? ['hurt', 'Warp Note', 'orange_bone', 'blue_bone', 'parry', 'ink']
+    : ['hurt'];
   let mineCount = 0;
-  for (let i = 0; i < playerNormals.length && mineCount < 480; i += 14) {
+  for (let i = 0; i < playerNormals.length && mineCount < mechCap; i += mechStride) {
     const ref = playerNormals[i];
     const mineT = ref.timeMs + 14;
-    const candidateLane = (ref.lane + Math.max(1, Math.floor(kc * 0.45))) % kc;
+    const candidateLane = (ref.lane + Math.max(1, Math.floor(kc * 0.45)) + (isQuintillion ? (mineCount % 7) : 0)) % kc;
     const occ = playerOccupied.get(candidateLane);
     let safe = true;
     if (occ) {
       for (let k = 0; k < occ.length; k++) {
-        if (Math.abs(occ[k] - mineT) < 85) {
+        if (Math.abs(occ[k] - mineT) < 75) {
           safe = false;
           break;
         }
@@ -1037,14 +1324,15 @@ export function generateSoniYourMixNotes(
     }
     if (!safe) continue;
     markPlayerLane(candidateLane, mineT);
+    const kind = mechPool[mineCount % mechPool.length] || 'hurt';
     notes.push({
-      id: `ym-hurt-${mineCount}-${mineT}-${candidateLane}`,
+      id: `ym-mech-${mineCount}-${mineT}-${candidateLane}`,
       timeMs: mineT,
       lane: candidateLane,
       direction: dirs[candidateLane] ?? ((candidateLane % 4) as NoteDirection),
       isPlayer: true,
       sustainLengthMs: 0,
-      kind: 'hurt',
+      kind,
       hit: false,
       missed: false,
       sustainProgressMs: 0,
@@ -1058,14 +1346,15 @@ export function generateSoniYourMixNotes(
 }
 
 /**
- * Reads genuine decoded Voices.ogg PCM RMS energy around each Your Mix vocal timestamp
+ * Reads genuine decoded Voices.ogg PCM RMS energy around Your Mix vocal timestamps across the whole song
  * and adds extra multi-key chord harmonics where BF/Javier sing loudest (zero AI audio generation).
  */
 export function boostYourMixWithVocalPcm(
   notes: ChartNote[],
   samples: Float32Array,
   sampleRate: number,
-  rawKeyCount: KeyCount = YOUR_MIX_MAX_ENGINE_LANES
+  rawKeyCount: KeyCount = YOUR_MIX_MAX_ENGINE_LANES,
+  isQuintillion = false
 ): ChartNote[] {
   if (!samples || samples.length === 0 || sampleRate <= 0 || notes.length === 0) return notes;
   const kc = clampEngineKeyCount(rawKeyCount);
@@ -1075,13 +1364,11 @@ export function boostYourMixWithVocalPcm(
   const boosted: ChartNote[] = [...notes];
   const seen = new Set<string>(notes.map((n) => `${Math.round(n.timeMs)}:${n.lane}`));
 
-  // Walk unique vocal timestamps at ~60ms minimum spacing
+  // Collect candidate vocal timestamps across the FULL track so we never cut off early
+  const candidates: ChartNote[] = [];
   let lastPlayerT = -999;
   let lastOppT = -999;
-  const maxExtras = 3500;
-  let extrasAdded = 0;
-
-  for (let i = 0; i < notes.length && extrasAdded < maxExtras; i++) {
+  for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
     if (isHazardMineKind(n.kind)) continue;
     if (n.isPlayer) {
@@ -1091,7 +1378,15 @@ export function boostYourMixWithVocalPcm(
       if (n.timeMs - lastOppT < 55) continue;
       lastOppT = n.timeMs;
     }
+    candidates.push(n);
+  }
 
+  const maxExtras = isQuintillion ? 9500 : 3500;
+  const sampleStep = Math.max(1, Math.floor(candidates.length / Math.max(1, Math.floor(maxExtras * 0.55))));
+  let extrasAdded = 0;
+
+  for (let c = 0; c < candidates.length && extrasAdded < maxExtras; c += sampleStep) {
+    const n = candidates[c];
     const centerSample = Math.floor((n.timeMs / 1000) * sampleRate);
     if (centerSample < 0 || centerSample >= samples.length) continue;
     const start = Math.max(0, centerSample - halfWin);

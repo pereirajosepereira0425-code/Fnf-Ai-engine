@@ -26,6 +26,7 @@ import {
   computeRenderCooldownMs,
   computeSeamlessHallwayScroll,
   computeStrumlineScrollSpeed,
+  computeYourMixScaledHits,
   evaluateSansBoneDodgeResult,
   expandNotesToKeyCount,
   getContainedRect,
@@ -38,13 +39,22 @@ import {
   psychTopLeftToBottomCenter,
   resolveActiveKeyCountForChart,
   resolveTargetKeyCount,
+  resolveVorexBotAction,
+  resolveYourMixKeySpec,
   selectDancerPropAnimName,
   selectSchoolFreaksAnim,
   shouldBotplayTriggerCupAttack,
   shouldDrawShaggySoloLegs,
   shouldFlipCharacter,
+  generateSoniYourMixNotes,
+  YOUR_MIX_777_DIGITS,
   YOUR_MIX_MAX_DISPLAY_KEYS,
   YOUR_MIX_MAX_ENGINE_LANES,
+  YOUR_MIX_QUINTILLION_STR,
+  YOUR_MIX_QUINTILLION_TARGET_NOTES,
+  YOUR_MIX_STANDARD_ENGINE_LANES,
+  YOUR_MIX_TARGET_NOTES,
+  YOUR_MIX_ULTRA_NINES_STR,
 } from './inputUtils';
 import { applySoniYourMixToChart, resolveEffectiveVariation, resolveIconId } from './assetLoader';
 import {
@@ -60,6 +70,19 @@ import {
   spliceRandomChartData,
 } from './randomizer';
 import { SONGS_CATALOG } from './songsCatalog';
+import { computeBeatBattleMsPoints } from './multiplayerTypes';
+import {
+  DEFAULT_SKILL_PROFILE,
+  sampleMatchedOpponentJudgement,
+  updateSkillProfileWithResult,
+} from './skillProfile';
+import {
+  chartNotesToCompactTuples,
+  compactTuplesToChartNotes,
+  noteMapsToCompactTuples,
+  sanitizeNoteMapsForFirestore,
+} from './communityService';
+import { formatRecDuration, sanitizeRecordingFilename } from './recorder';
 
 test('Conductor timing calculates beats, steps, and BPM changes accurately', () => {
   const snap0 = evaluateConductor(0, [{ t: 0, b: 0, bpm: 120 }]);
@@ -768,7 +791,7 @@ test('Babs Seed gfSection routing, SoniBuild36 ScrollSpeed, and exclusive Your M
   assert.equal(soniYour.opponentId, 'yourmix-opp');
   assert.equal(soniYour.girlfriendId, 'none');
   assert.equal(soniYour.playerId, 'bf-yourmix');
-  assert.equal(soniYour.keyCount, YOUR_MIX_MAX_ENGINE_LANES);
+  assert.equal(soniYour.keyCount, YOUR_MIX_STANDARD_ENGINE_LANES);
   assert.equal(soniYour.yourMixKeyCount, YOUR_MIX_MAX_DISPLAY_KEYS);
   assert.equal(soniYour.scrollSpeed, 999999);
   assert.equal(resolveIconId(soniYour.opponentId), 'yourmix');
@@ -777,7 +800,7 @@ test('Babs Seed gfSection routing, SoniBuild36 ScrollSpeed, and exclusive Your M
   assert.equal(soniYour.displayNotesCount, '700,000,000,000,000');
   assert.ok(soniYour.displayScrollSpeed?.startsWith('999'));
 
-  // Exclusive Your Mix key scroller bypasses 20K cap up to 128 engine lanes / 5,484,094,245 display keys
+  // Exclusive Your Mix key scroller keeps 5,484,094,245 at 128 lanes, and unlocks 512 1px lanes ONLY for multi-nine (285x9)
   assert.equal(resolveActiveKeyCountForChart(soniYour, 4), 128);
   assert.equal(resolveActiveKeyCountForChart({ keyCount: 4 }, 20), 20);
   assert.equal(clampYourMixDisplayKeys(20), 21);
@@ -792,6 +815,48 @@ test('Babs Seed gfSection routing, SoniBuild36 ScrollSpeed, and exclusive Your M
   const hyperMetrics = getStrumlineMetrics(128, 1280, false);
   assert.ok(hyperMetrics.opponentBaseX >= 20);
   assert.ok(hyperMetrics.playerBaseX + 127 * hyperMetrics.spacing <= 1260);
+
+  // Ultra-Nines (285x9) activates 512 true 1px-spaced engine lanes distinct from 5,484,094,245
+  const ultraYour = applySoniYourMixToChart(
+    parseVSliceChart('sonibuild36', soniMeta, soniChart, 'hard', 'your'),
+    YOUR_MIX_ULTRA_NINES_STR
+  );
+  assert.equal(ultraYour.keyCount, YOUR_MIX_MAX_ENGINE_LANES);
+  assert.equal(ultraYour.keyCount, 512);
+  assert.equal(ultraYour.displayKeysCount, YOUR_MIX_ULTRA_NINES_STR);
+  assert.equal(resolveActiveKeyCountForChart(ultraYour, 4), 512);
+  const pixelMetrics = getStrumlineMetrics(512, 1280, false);
+  assert.equal(pixelMetrics.spacing, 1);
+  assert.ok(pixelMetrics.opponentBaseX >= 20);
+  assert.ok(pixelMetrics.playerBaseX + 511 * pixelMetrics.spacing <= 1260);
+  assert.ok(ultraYour.notes.some((n) => n.isPlayer && n.lane >= 256 && n.lane < 512));
+
+  // Scaled Your Mix hit counter reaches 700,000,000,000,000 cleanly across full chart clears
+  assert.equal(computeYourMixScaledHits(0, 1000), 0);
+  assert.equal(computeYourMixScaledHits(500, 1000), 350_000_000_000_000);
+  assert.equal(computeYourMixScaledHits(1000, 1000), YOUR_MIX_TARGET_NOTES);
+
+  // Cruel Whispers Oblivion Botplay ONLY presses Jump/Duck inside active hazard window / Hold QTE and releases cleanly otherwise
+  assert.equal(resolveVorexBotAction(null, null, 0), 'release');
+  assert.equal(
+    resolveVorexBotAction({ active: true, kind: 'jump', elapsedMs: 100, impactMs: 900, hitEvaluated: false }, null, 0),
+    'release'
+  );
+  assert.equal(
+    resolveVorexBotAction({ active: true, kind: 'jump', elapsedMs: 720, impactMs: 900, hitEvaluated: false }, null, 0),
+    'jump'
+  );
+  assert.equal(
+    resolveVorexBotAction({ active: true, kind: 'duck', elapsedMs: 850, impactMs: 900, hitEvaluated: false }, null, 0),
+    'duck'
+  );
+  assert.equal(
+    resolveVorexBotAction({ active: true, kind: 'duck', elapsedMs: 1080, impactMs: 900, hitEvaluated: true }, null, 0),
+    'release'
+  );
+  assert.equal(resolveVorexBotAction(null, 'hold', 42), 'jump');
+  assert.equal(resolveVorexBotAction(null, 'hold', 100), 'release');
+  assert.equal(resolveVorexBotAction(null, 'mash', 50), 'release');
 
   // Heavily overcharted across 128 real engine keys while strictly synced to real BF (>=9600ms) and Javier (>=19200ms) vocals
   assert.ok(soniYour.notes.length > 5000 && soniYour.notes.length <= 16500);
@@ -816,5 +881,132 @@ test('Babs Seed gfSection routing, SoniBuild36 ScrollSpeed, and exclusive Your M
     'Uploaded Your Mix opponent PNG exists'
   );
 });
+
+test('SoniBuild36 Your Mix 777-digit mode maps to 512 1px lanes, 3x density, and 80x mechanics', () => {
+  assert.equal(YOUR_MIX_QUINTILLION_STR.length, YOUR_MIX_777_DIGITS);
+  assert.equal(YOUR_MIX_777_DIGITS, 777);
+
+  const spec = resolveYourMixKeySpec(YOUR_MIX_QUINTILLION_STR);
+  assert.equal(spec.isQuintillion, true);
+  assert.equal(spec.isUltraNines, false);
+  assert.equal(spec.engineLanes, 512);
+  assert.equal(spec.notesTarget, YOUR_MIX_QUINTILLION_TARGET_NOTES);
+  assert.equal(spec.notesTarget, 2_100_000_000_000_000);
+  assert.ok(spec.formattedStr.includes('(777 digits)'));
+
+  const soniBase = path.resolve(process.cwd(), 'public/mods/sonibuild36');
+  const soniMeta = JSON.parse(
+    fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-metadata.json'), 'utf8')
+  );
+  const soniChart = JSON.parse(
+    fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-chart.json'), 'utf8')
+  );
+
+  const stdYour = applySoniYourMixToChart(
+    parseVSliceChart('sonibuild36', soniMeta, soniChart, 'hard', 'your'),
+    YOUR_MIX_MAX_DISPLAY_KEYS
+  );
+  const q777Your = applySoniYourMixToChart(
+    parseVSliceChart('sonibuild36', soniMeta, soniChart, 'hard', 'your'),
+    YOUR_MIX_QUINTILLION_STR
+  );
+
+  assert.equal(q777Your.keyCount, 512);
+  assert.equal(q777Your.bpm, 6000);
+  assert.equal(q777Your.displayBpm, '164,522,827,350');
+  assert.equal(q777Your.displayNotesCount, '2,100,000,000,000,000');
+
+  const q777Mechs = q777Your.notes.filter((n) => n.kind && n.kind !== 'normal').length;
+  const stdMechs = stdYour.notes.filter((n) => n.kind && n.kind !== 'normal').length;
+  assert.ok(
+    q777Your.notes.length >= stdYour.notes.length * 2.5,
+    `777-digit chart should have >= 2.5x notes (${q777Your.notes.length} vs ${stdYour.notes.length})`
+  );
+  assert.ok(q777Mechs > stdMechs * 4, `Expected amplified mechanics (${q777Mechs} > ${stdMechs * 4})`);
+
+  // Ensure 777-digit chart covers all quarters of the song without stopping mid-song
+  const q1 = q777Your.notes.filter((n) => n.timeMs < 45_000).length;
+  const q2 = q777Your.notes.filter((n) => n.timeMs >= 45_000 && n.timeMs < 90_000).length;
+  const q3 = q777Your.notes.filter((n) => n.timeMs >= 90_000 && n.timeMs < 135_000).length;
+  const q4 = q777Your.notes.filter((n) => n.timeMs >= 135_000).length;
+  assert.ok(q1 > 5000 && q2 > 5000 && q3 > 5000 && q4 > 5000, `777-digit chart must span all quarters: ${q1}/${q2}/${q3}/${q4}`);
+
+  const fallbackGenerated = generateSoniYourMixNotes(60000, 60000, 512, { isQuintillion: true });
+  assert.ok(fallbackGenerated.length > 500);
+});
+
+test('Beat Battle MS precision scoring rewards lower millisecond offsets strictly', () => {
+  const p0 = computeBeatBattleMsPoints(0);
+  const p25 = computeBeatBattleMsPoints(25);
+  const p90 = computeBeatBattleMsPoints(90);
+  const p165 = computeBeatBattleMsPoints(165);
+  const pMiss = computeBeatBattleMsPoints(170);
+
+  assert.equal(p0, 500);
+  assert.ok(p0 > p25);
+  assert.ok(p25 > p90);
+  assert.ok(p90 > p165);
+  assert.ok(p165 >= 25);
+  assert.equal(pMiss, 0);
+  assert.equal(computeBeatBattleMsPoints(-5), 0);
+});
+
+test('Adaptive Opponent Skill Profile blends history and samples misses realistically', () => {
+  const updated = updateSkillProfileWithResult(DEFAULT_SKILL_PROFILE, {
+    sick: 20,
+    good: 30,
+    bad: 20,
+    shit: 10,
+    misses: 20,
+    accuracy: 68.5,
+    score: 12000,
+  });
+  assert.equal(updated.gamesPlayed, 1);
+  assert.ok(Math.abs(updated.missRate - 0.2) < 1e-6);
+  assert.ok(Math.abs(updated.sickRate + updated.goodRate + updated.badRate + updated.shitRate + updated.missRate - 1) < 1e-6);
+
+  let missHits = 0;
+  let sickHits = 0;
+  for (let i = 1; i <= 200; i++) {
+    const res = sampleMatchedOpponentJudgement(updated, i);
+    if (res.isMiss) missHits++;
+    if (res.rating === 'sick') sickHits++;
+  }
+  assert.ok(missHits > 15 && missHits < 80, `Expected realistic miss count (~40), got ${missHits}`);
+  assert.ok(sickHits > 15 && sickHits < 80, `Expected realistic sick count (~40), got ${sickHits}`);
+});
+
+test('Community Firestore note tuple serialization avoids nested arrays and round-trips cleanly', () => {
+  const sampleNotes = compactTuplesToChartNotes(
+    [
+      [1200, 0, 0],
+      [1500, 2, 240, 'hurt'],
+      [1800, 5, 100],
+    ],
+    4
+  );
+  assert.equal(sampleNotes.length, 3);
+  assert.equal(sampleNotes[0].isPlayer, true);
+  assert.equal(sampleNotes[1].kind, 'hurt');
+  assert.equal(sampleNotes[2].isPlayer, false);
+
+  const tuples = chartNotesToCompactTuples(sampleNotes);
+  assert.equal(tuples.length, 3);
+  const flatMaps = sanitizeNoteMapsForFirestore(tuples);
+  assert.equal(flatMaps.length, 3);
+  assert.equal(Array.isArray(flatMaps[0]), false);
+  assert.deepEqual(flatMaps[1], { t: 1500, l: 2, s: 240, k: 'hurt' });
+
+  const roundTripped = noteMapsToCompactTuples(flatMaps);
+  assert.deepEqual(roundTripped, tuples);
+});
+
+test('Gameplay Recorder duration formatting and MP4-only filenames stay safe and deterministic', () => {
+  assert.equal(formatRecDuration(0), '0:00');
+  assert.equal(formatRecDuration(65400), '1:05');
+  assert.equal(sanitizeRecordingFilename('Oblivion (Cruel Whispers)!'), 'fnf-ai-engine-oblivion-cruel-whispers.mp4');
+  assert.equal(sanitizeRecordingFilename('   '), 'fnf-ai-engine-gameplay.mp4');
+});
+
 
 

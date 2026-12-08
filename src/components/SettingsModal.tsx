@@ -229,6 +229,7 @@ export function SettingsModal({ settings, onChange, onClose }: SettingsModalProp
                 ['botplay', 'Botplay (Auto)'],
                 ['noFail', 'Practice (No-Fail)'],
                 ['playAsOpponent', 'Play Opponent Side'],
+                ['matchPlayerSkill', '🎯 Match My Skill (AI)'],
                 ['judgementCounter', 'Judgement HUD'],
                 ['smoothHp', 'Smooth HP Bar'],
                 ['muted', 'Mute Audio'],

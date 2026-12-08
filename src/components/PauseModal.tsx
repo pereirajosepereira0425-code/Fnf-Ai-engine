@@ -1,3 +1,4 @@
+import { resolveYourMixKeySpec } from '../engine/inputUtils';
 import type { EngineSettings, KeyCount } from '../engine/types';
 import { Play, RotateCcw, Music2, Grid3X3, SlidersHorizontal, LogOut } from 'lucide-react';
 
@@ -42,7 +43,7 @@ export function PauseModal({
             {songName}
           </h2>
           <p className="text-xs text-slate-400 capitalize">
-            {difficulty} · {yourMixDisplayKeys ? `${yourMixDisplayKeys}K` : `${settings.keyCount}K`} · {settings.playbackRate.toFixed(2)}x
+            {difficulty} · {yourMixDisplayKeys ? `${resolveYourMixKeySpec(yourMixDisplayKeys).compactBadgeStr}K` : `${settings.keyCount}K`} · {settings.playbackRate.toFixed(2)}x
           </p>
         </div>
 

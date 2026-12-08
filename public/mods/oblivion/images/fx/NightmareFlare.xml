@@ -1,0 +1,21 @@
+<?xml version='1.0' encoding='utf-8'?>
+<TextureAtlas imagePath="NightmareFlare.png">
+	
+	
+	<SubTexture name="Nightmare flare copy 2 instance 10000" x="5" y="5" width="615" height="320" frameX="-28" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10001" x="625" y="5" width="624" height="325" frameX="-19" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10002" x="1254" y="5" width="638" height="338" frameX="-5" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10003" x="1898" y="5" width="644" height="342" frameX="0" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10004" x="2546" y="5" width="615" height="320" frameX="-28" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10005" x="3166" y="5" width="590" height="324" frameX="-53" frameY="-82" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10006" x="5" y="352" width="590" height="331" frameX="-54" frameY="-76" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10007" x="600" y="352" width="598" height="334" frameX="-46" frameY="-73" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10008" x="1202" y="352" width="616" height="320" frameX="-28" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10009" x="1823" y="352" width="626" height="326" frameX="-18" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10010" x="2454" y="352" width="638" height="336" frameX="-6" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10011" x="3096" y="352" width="640" height="339" frameX="-3" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10012" x="5" y="696" width="614" height="320" frameX="-29" frameY="-86" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10013" x="624" y="696" width="589" height="324" frameX="-54" frameY="-83" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10014" x="1218" y="696" width="625" height="332" frameX="-18" frameY="-74" frameWidth="644" frameHeight="428" />
+	<SubTexture name="Nightmare flare copy 2 instance 10015" x="1848" y="696" width="598" height="334" frameX="-46" frameY="-72" frameWidth="644" frameHeight="428" />
+</TextureAtlas>

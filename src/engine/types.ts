@@ -26,7 +26,18 @@ export type NoteKind =
   | 'parry'
   | 'dodge'
   | 'spraycan'
-  | 'fight';
+  | 'fight'
+  | 'Warp Note'
+  | 'Tiara'
+  | 'Blank1'
+  | 'Blank2'
+  | 'tiaraMine'
+  | 'spoonMine'
+  | 'weekend-1-lightcan'
+  | 'weekend-1-kickcan'
+  | 'weekend-1-cockgun'
+  | 'weekend-1-firegun'
+  | 'alt';
 
 export interface TimeChange {
   t: number; // time in ms
@@ -121,6 +132,7 @@ export interface LocalModSource {
   opponentIdOverride?: string;
   playerIdOverride?: string;
   girlfriendIdOverride?: string;
+  yourMixKeyString?: string;
 }
 
 export interface ModIconConfig {
@@ -176,9 +188,36 @@ export interface EngineSettings {
   smoothHp: boolean;
   playAsOpponent: boolean;
   noFail: boolean;
+  matchPlayerSkill: boolean;
   modchartPreset: ModchartPreset;
   volume: number;
   muted: boolean;
+}
+
+export interface OpponentMatchStats {
+  score: number;
+  misses: number;
+  sick: number;
+  good: number;
+  bad: number;
+  shit: number;
+  accuracy: number;
+  rank: 'S+' | 'S' | 'A' | 'B' | 'C' | 'D';
+  lastJudgement?: JudgementRating;
+}
+
+export interface BeatBattleHudStats {
+  opponentName: string;
+  opponentColor: string;
+  opponentFont: string;
+  opponentScore: number;
+  opponentAccuracy: number;
+  opponentMisses: number;
+  opponentAvgMs: number;
+  opponentHealth: number;
+  opponentEmote?: number;
+  myAvgMs: number;
+  myEmote?: number;
 }
 
 export interface PlayStats {
@@ -198,9 +237,17 @@ export interface PlayStats {
   durationMs: number;
   sansDodgeActive?: boolean;
   sansDodgeKind?: 'sans' | 'orange' | 'blue' | 'hadoken' | 'roundabout';
+  vorexHazardActive?: boolean;
+  vorexHazardAction?: 'jump' | 'duck';
+  vorexControlsVisible?: boolean;
+  vorexQteMode?: 'hold' | 'mash' | null;
+  vorexQteProgress?: number;
   cupCardPct?: number;
   cupAttackActive?: boolean;
   utModeActive?: boolean;
+  opponentMatchActive?: boolean;
+  opponentStats?: OpponentMatchStats;
+  beatBattleStats?: BeatBattleHudStats;
   yourMixDisplay?: {
     keys?: string;
     bpm: string;
@@ -280,4 +327,57 @@ export interface StageConfig {
     dad: { zIndex?: number; position: [number, number]; cameraOffsets?: [number, number]; scroll?: [number, number]; scale?: number; angle?: number };
     gf: { zIndex?: number; position: [number, number]; cameraOffsets?: [number, number]; scroll?: [number, number]; scale?: number; angle?: number };
   };
+}
+
+export type CompactNoteTuple = [number, number, number] | [number, number, number, string];
+
+export interface CommunitySong {
+  id: string;
+  weekId?: string;
+  title: string;
+  artist: string;
+  charter: string;
+  difficulty: string;
+  bpm: number;
+  scrollSpeed: number;
+  keyCount: number;
+  stageId: string;
+  playerId: string;
+  opponentId: string;
+  girlfriendId: string;
+  durationMs: number;
+  noteCount: number;
+  sourceSongId?: string;
+  sourceVariation?: string;
+  instUrl?: string;
+  voicesUrl?: string;
+  compactNotes: CompactNoteTuple[];
+  events: ChartEvent[];
+  authorUid: string;
+  authorName: string;
+  authorPhotoUrl?: string;
+  likesCount: number;
+  playsCount: number;
+  createdAtMs: number;
+}
+
+export interface CommunityWeek {
+  id: string;
+  title: string;
+  description: string;
+  bannerColor: string;
+  songIds: string[];
+  songSummaries: Array<{
+    id: string;
+    title: string;
+    bpm: number;
+    keyCount: number;
+    opponentId: string;
+  }>;
+  authorUid: string;
+  authorName: string;
+  authorPhotoUrl?: string;
+  likesCount: number;
+  playsCount: number;
+  createdAtMs: number;
 }

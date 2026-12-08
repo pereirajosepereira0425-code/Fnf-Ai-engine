@@ -1,5 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { getKeyLaneSpecs, mapStripXToLane, YOUR_MIX_MAX_ENGINE_LANES } from '../engine/inputUtils';
+import {
+  getKeyLaneSpecs,
+  mapStripXToLane,
+  resolveYourMixKeySpec,
+  YOUR_MIX_MAX_ENGINE_LANES,
+} from '../engine/inputUtils';
 import type {
   KeybindPreset,
   KeyCount,
@@ -8,7 +13,9 @@ import type {
   TouchControlsMode,
   TouchLayoutMode,
 } from '../engine/types';
-import { Pause, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { Pause, RotateCcw, Volume2, VolumeX, Download } from 'lucide-react';
+import { BEAT_BATTLE_EMOTES } from '../engine/multiplayerTypes';
+import { formatRecDuration } from '../engine/recorder';
 
 interface GameViewportProps {
   canvasRef: React.RefObject<HTMLCanvasElement | null>;
@@ -24,6 +31,13 @@ interface GameViewportProps {
   touchControls: TouchControlsMode;
   touchLayout: TouchLayoutMode;
   judgementCounter: boolean;
+  isVorexStage?: boolean;
+  isRecording?: boolean;
+  recElapsedMs?: number;
+  recordedVideoUrl?: string | null;
+  onToggleRecord?: () => void;
+  onDownloadRecording?: () => void;
+  onSendEmote?: (emoteId: number) => void;
   onToggleMute: () => void;
   onPause: () => void;
   onRestart: () => void;
@@ -31,6 +45,7 @@ interface GameViewportProps {
   onReleaseLane: (laneIdx: number) => void;
   onTriggerDodge?: () => void;
   onTriggerAttack?: () => void;
+  onVorexAction?: (action: 'jump' | 'duck', held: boolean) => void;
 }
 
 function formatTime(ms: number): string {
@@ -82,6 +97,13 @@ export function GameViewport({
   touchControls,
   touchLayout,
   judgementCounter,
+  isVorexStage = false,
+  isRecording = false,
+  recElapsedMs = 0,
+  recordedVideoUrl = null,
+  onToggleRecord,
+  onDownloadRecording,
+  onSendEmote,
   onToggleMute,
   onPause,
   onRestart,
@@ -89,6 +111,7 @@ export function GameViewport({
   onReleaseLane,
   onTriggerDodge,
   onTriggerAttack,
+  onVorexAction,
 }: GameViewportProps) {
   const progressPct =
     stats.durationMs > 0 ? Math.min(100, Math.max(0, (stats.songTimeMs / stats.durationMs) * 100)) : 0;
@@ -210,59 +233,155 @@ export function GameViewport({
         {/* Top Row: Compact Song Progress (top-left) + Utility Icons (top-right) */}
         <div className="flex items-start justify-between gap-2 sm:gap-4">
           <div className="flex flex-col gap-1 min-w-0">
-            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-bold text-white hud-stroke-sm">
-              <span className="truncate max-w-[140px] sm:max-w-none">{songName}</span>
-              <span aria-hidden="true">·</span>
-              <span className="capitalize text-[#31b0d1]">{difficulty}</span>
-              {(keyCount !== 4 || stats.yourMixDisplay?.keys) && (
-                <>
+            {(!isVorexStage || stats.beatBattleStats) && (
+              <>
+                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs font-bold text-white hud-stroke-sm">
+                  <span className="truncate max-w-[140px] sm:max-w-none">{songName}</span>
                   <span aria-hidden="true">·</span>
-                  <span className="text-[#c24b99]">
-                    {stats.yourMixDisplay?.keys ? `${stats.yourMixDisplay.keys}K` : `${keyCount}K`}
+                  <span className="capitalize text-[#31b0d1]">{difficulty}</span>
+                  {(keyCount !== 4 || stats.yourMixDisplay?.keys) && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#c24b99]">
+                        {stats.yourMixDisplay?.keys
+                          ? `${resolveYourMixKeySpec(stats.yourMixDisplay.keys).compactBadgeStr}K`
+                          : `${keyCount}K`}
+                      </span>
+                    </>
+                  )}
+                  {Math.abs(playbackRate - 1) > 0.01 && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#f9cf51]">{playbackRate.toFixed(2)}x</span>
+                    </>
+                  )}
+                  {botplay && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#f9cf51]">BOT</span>
+                    </>
+                  )}
+                  {noFail && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="text-[#28d07d]">NO-FAIL</span>
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <div className="w-24 sm:w-36 h-1.5 rounded-full bg-black/70 overflow-hidden border border-white/15">
+                    <div
+                      className="w-full h-full bg-[#ff2a6d] origin-left"
+                      style={{ transform: `scaleX(${progressPct / 100})` }}
+                    />
+                  </div>
+                  <span className="font-mono-num text-[10px] sm:text-[11px] font-bold text-slate-200 hud-stroke-sm">
+                    {formatTime(stats.songTimeMs)} / {formatTime(stats.durationMs)}
                   </span>
-                </>
-              )}
-              {Math.abs(playbackRate - 1) > 0.01 && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#f9cf51]">{playbackRate.toFixed(2)}x</span>
-                </>
-              )}
-              {botplay && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#f9cf51]">BOT</span>
-                </>
-              )}
-              {noFail && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span className="text-[#28d07d]">NO-FAIL</span>
-                </>
-              )}
-            </div>
-            <div className="flex items-center gap-2">
-              <div className="w-24 sm:w-36 h-1.5 rounded-full bg-black/70 overflow-hidden border border-white/15">
-                <div
-                  className="w-full h-full bg-[#ff2a6d] origin-left"
-                  style={{ transform: `scaleX(${progressPct / 100})` }}
-                />
-              </div>
-              <span className="font-mono-num text-[10px] sm:text-[11px] font-bold text-slate-200 hud-stroke-sm">
-                {formatTime(stats.songTimeMs)} / {formatTime(stats.durationMs)}
-              </span>
-            </div>
+                </div>
+              </>
+            )}
             {stats.yourMixDisplay && (
-              <div
-                data-testid="your-mix-hud"
-                className="font-mono-num text-[10px] font-extrabold text-[#ff4d6d] hud-stroke-sm truncate max-w-[360px] sm:max-w-[680px]"
-              >
-                👁️ {stats.yourMixDisplay.keys || '5,484,094,245'} KEYS · {stats.yourMixDisplay.notes} NOTES · SPD {stats.yourMixDisplay.speed}
+              <div className="flex flex-col gap-0.5">
+                <div
+                  data-testid="your-mix-hud"
+                  className="font-mono-num text-[10px] font-extrabold text-[#ff4d6d] hud-stroke-sm truncate max-w-[360px] sm:max-w-[680px]"
+                >
+                  👁️ {resolveYourMixKeySpec(stats.yourMixDisplay.keys || '5484094245').compactBadgeStr} KEYS · {stats.yourMixDisplay.notes} NOTES · SPD {stats.yourMixDisplay.speed}
+                </div>
+                <div
+                  data-testid="your-mix-sick-hud"
+                  className="font-mono-num text-[11px] font-extrabold text-[#38bdf8] hud-stroke-sm"
+                >
+                  🔥 SICK: {stats.sick.toLocaleString('en-US')}
+                </div>
+              </div>
+            )}
+            {stats.beatBattleStats && (
+              <div className="flex flex-wrap items-center gap-2 rounded-lg bg-[#120e1e]/85 border border-white/10 px-2.5 py-1 text-[11px] font-mono-num pointer-events-auto">
+                <span className="font-extrabold text-[#31b0d1]">
+                  YOU: {Math.round(stats.score).toLocaleString()} ({stats.beatBattleStats.myAvgMs}ms)
+                </span>
+                <span className="text-slate-400">VS</span>
+                <span
+                  className="font-extrabold"
+                  style={{
+                    color: stats.beatBattleStats.opponentColor,
+                    fontFamily: stats.beatBattleStats.opponentFont,
+                  }}
+                >
+                  {stats.beatBattleStats.opponentName}: {stats.beatBattleStats.opponentScore.toLocaleString()} ({stats.beatBattleStats.opponentAvgMs}ms)
+                </span>
+                {onSendEmote && (
+                  <div className="flex items-center gap-1 ml-1">
+                    {BEAT_BATTLE_EMOTES.map((em) => (
+                      <button
+                        key={em.id}
+                        type="button"
+                        tabIndex={-1}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onSendEmote(em.id);
+                        }}
+                        title={`${em.label} [${em.id}]`}
+                        className="rounded px-1.5 py-0.5 bg-[#201933] hover:bg-[#31264d] text-xs cursor-pointer"
+                      >
+                        {em.emoji}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2 pointer-events-auto shrink-0">
+            {onToggleRecord && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="rec-toggle-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onToggleRecord();
+                }}
+                aria-label={isRecording ? 'Stop Gameplay Recording' : 'Start Gameplay Recording'}
+                title={isRecording ? 'Stop Recording & Save (.mp4)' : 'Record Song / Full Week (.mp4)'}
+                className={`h-11 md:h-9 px-2.5 sm:px-3 rounded-lg border flex items-center gap-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
+                  isRecording
+                    ? 'bg-[#dc2626] border-[#fca5a5] text-white shadow-[0_0_16px_rgba(220,38,38,0.65)]'
+                    : 'bg-[#161224]/90 border-white/15 text-slate-200 hover:bg-[#251e3a]'
+                }`}
+              >
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
+                  <rect x="2" y="6" width="14" height="12" rx="2.5" fill="currentColor" opacity="0.25" stroke="currentColor" strokeWidth="2" />
+                  <path d="M16 10l6-3.5v11L16 14z" fill="currentColor" />
+                  <circle cx="9" cy="12" r="2.8" fill={isRecording ? '#ffffff' : '#ff2a6d'} />
+                </svg>
+                <span className="font-mono-num">
+                  {isRecording ? `REC ${formatRecDuration(recElapsedMs)}` : 'REC .mp4'}
+                </span>
+              </button>
+            )}
+
+            {recordedVideoUrl && !isRecording && onDownloadRecording && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-testid="rec-download-btn"
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  onDownloadRecording();
+                }}
+                aria-label="Download Last MP4 Recording"
+                title="Download Recorded .mp4"
+                className="h-11 md:h-9 px-2.5 rounded-lg bg-[#059669]/90 border border-[#6ee7b7]/50 text-white text-xs font-extrabold flex items-center gap-1 hover:bg-[#10b981] cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Save .mp4</span>
+              </button>
+            )}
+
             <button
               type="button"
               tabIndex={-1}
@@ -309,12 +428,15 @@ export function GameViewport({
 
         {/* Optional P-Slice / Universe Judgement Counter */}
         {judgementCounter && (
-          <div className="hidden sm:flex flex-col gap-0.5 self-start my-auto font-mono-num text-[11px] font-bold hud-stroke-sm">
-            <span className="text-[#31b0d1]">SICK: {stats.sick}</span>
-            <span className="text-[#28d07d]">GOOD: {stats.good}</span>
-            <span className="text-[#f9cf51]">BAD: {stats.bad}</span>
-            <span className="text-orange-400">SHIT: {stats.shit}</span>
-            <span className="text-[#ff2a6d]">MISS: {stats.misses}</span>
+          <div
+            data-testid="judgement-counter"
+            className="hidden sm:flex flex-col gap-0.5 self-start my-auto font-mono-num text-[11px] font-bold hud-stroke-sm"
+          >
+            <span className="text-[#31b0d1]">SICK: {stats.sick.toLocaleString('en-US')}</span>
+            <span className="text-[#28d07d]">GOOD: {stats.good.toLocaleString('en-US')}</span>
+            <span className="text-[#f9cf51]">BAD: {stats.bad.toLocaleString('en-US')}</span>
+            <span className="text-orange-400">SHIT: {stats.shit.toLocaleString('en-US')}</span>
+            <span className="text-[#ff2a6d]">MISS: {stats.misses.toLocaleString('en-US')}</span>
           </div>
         )}
 
@@ -372,24 +494,129 @@ export function GameViewport({
               🃏 PARRY ATTACK! [SHIFT / E]
             </button>
           )}
+
+          {!isVorexStage && stats.vorexHazardActive && (
+            <div
+              data-testid="vorex-hazard-banner"
+              className={`px-4 py-1.5 rounded-xl border-2 font-display text-xs sm:text-sm font-extrabold text-white shadow-xl ${
+                stats.vorexHazardAction === 'jump'
+                  ? 'border-[#fbbf24] bg-[#b45309]/95 shadow-[0_0_22px_rgba(251,191,36,0.7)]'
+                  : 'border-[#c084fc] bg-[#581c87]/95 shadow-[0_0_22px_rgba(192,132,252,0.7)]'
+              }`}
+            >
+              {stats.vorexHazardAction === 'jump'
+                ? '🔥 LOW HAZARD — JUMP NOW! [SPACE]'
+                : '🖐️ HIGH SWEEP — CROUCH NOW! [SHIFT / C]'}
+            </div>
+          )}
+
+          {!isVorexStage && stats.vorexQteMode && (
+            <div
+              data-testid="vorex-qte-banner"
+              className="w-64 sm:w-72 rounded-2xl border-2 border-[#38bdf8] bg-[#0b1120]/95 p-3 text-center shadow-[0_0_24px_rgba(56,189,248,0.6)]"
+            >
+              <div className="font-display text-xs sm:text-sm font-extrabold text-[#bae6fd] mb-1.5">
+                {stats.vorexQteMode === 'hold'
+                  ? '🌌 HOLD SPACE / JUMP!'
+                  : '💥 MASH SPACE / JUMP!'}
+              </div>
+              <div className="w-full h-2.5 rounded-full bg-black/70 overflow-hidden border border-white/20">
+                <div
+                  className="h-full bg-gradient-to-r from-[#38bdf8] to-[#a855f7] transition-all duration-75"
+                  style={{ width: `${Math.min(100, Math.max(0, stats.vorexQteProgress || 0))}%` }}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
-        {/* Bottom HUD Score Strip + Classic Mobile Touch Hit Pads */}
+        {/* Bottom HUD Score Strip + Oblivion Jump & Crouch Controls + Classic Mobile Touch Hit Pads */}
         <div className="flex flex-col items-center gap-2 pb-0.5">
-          <div
-            data-testid="hud-score-bar"
-            className={`flex flex-wrap items-center justify-center gap-x-2.5 sm:gap-x-4 gap-y-0.5 text-[11px] sm:text-xs md:text-sm font-bold text-white hud-stroke-sm font-mono-num ${
-              showTouchPads && touchLayout === 'funkyfriday' ? 'mb-16 sm:mb-20' : ''
-            }`}
-          >
-            <span>Score: {Math.round(stats.score).toLocaleString()}</span>
-            <span aria-hidden="true">·</span>
-            <span>Misses: {stats.misses}</span>
-            <span aria-hidden="true">·</span>
-            <span>Acc: {stats.accuracy.toFixed(1)}%</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-[#f9cf51]">Rank: {stats.rank}</span>
-          </div>
+          {showTouchPads && (stats.vorexControlsVisible || stats.vorexHazardActive || stats.vorexQteMode) && onVorexAction && (
+            <div
+              data-testid="vorex-action-controls"
+              className="pointer-events-auto flex items-center justify-center gap-3 mb-1"
+            >
+              <button
+                type="button"
+                data-testid="vorex-jump-btn"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                  onVorexAction('jump', true);
+                }}
+                onPointerUp={() => onVorexAction('jump', false)}
+                onPointerCancel={() => onVorexAction('jump', false)}
+                onPointerLeave={() => onVorexAction('jump', false)}
+                onKeyDown={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    onVorexAction('jump', true);
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    onVorexAction('jump', false);
+                  }
+                }}
+                className={`min-h-[44px] px-4 sm:px-5 py-2 rounded-xl border-2 font-display text-xs sm:text-sm font-extrabold text-white transition-transform active:scale-95 cursor-pointer ${
+                  stats.vorexHazardActive && stats.vorexHazardAction === 'jump'
+                    ? 'border-[#fde047] bg-[#d97706] shadow-[0_0_18px_rgba(250,204,21,0.75)] scale-105'
+                    : 'border-[#fbbf24]/70 bg-[#1e1533]/95 hover:bg-[#2c1f4a]'
+                }`}
+              >
+                🦘 JUMP [SPACE]
+              </button>
+              <button
+                type="button"
+                data-testid="vorex-crouch-btn"
+                onPointerDown={(e) => {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                  onVorexAction('duck', true);
+                }}
+                onPointerUp={() => onVorexAction('duck', false)}
+                onPointerCancel={() => onVorexAction('duck', false)}
+                onPointerLeave={() => onVorexAction('duck', false)}
+                onKeyDown={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    onVorexAction('duck', true);
+                  }
+                }}
+                onKeyUp={(e) => {
+                  if (e.key === ' ' || e.key === 'Enter') {
+                    e.preventDefault();
+                    onVorexAction('duck', false);
+                  }
+                }}
+                className={`min-h-[44px] px-4 sm:px-5 py-2 rounded-xl border-2 font-display text-xs sm:text-sm font-extrabold text-white transition-transform active:scale-95 cursor-pointer ${
+                  stats.vorexHazardActive && stats.vorexHazardAction === 'duck'
+                    ? 'border-[#e879f9] bg-[#7e22ce] shadow-[0_0_18px_rgba(217,70,239,0.75)] scale-105'
+                    : 'border-[#c084fc]/70 bg-[#1e1533]/95 hover:bg-[#2c1f4a]'
+                }`}
+              >
+                🧎 CROUCH [SHIFT / C]
+              </button>
+            </div>
+          )}
+          {!isVorexStage && (
+            <div
+              data-testid="hud-score-bar"
+              className={`flex flex-wrap items-center justify-center gap-x-2.5 sm:gap-x-4 gap-y-0.5 text-[11px] sm:text-xs md:text-sm font-bold text-white hud-stroke-sm font-mono-num ${
+                showTouchPads && touchLayout === 'funkyfriday' ? 'mb-16 sm:mb-20' : ''
+              }`}
+            >
+              <span>Score: {Math.round(stats.score).toLocaleString()}</span>
+              <span aria-hidden="true">·</span>
+              <span>Misses: {stats.misses}</span>
+              <span aria-hidden="true">·</span>
+              <span>Acc: {stats.accuracy.toFixed(1)}%</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-[#f9cf51]">Rank: {stats.rank}</span>
+            </div>
+          )}
 
           {showTouchPads && touchLayout === 'pads' && (
             <div

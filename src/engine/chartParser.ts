@@ -59,6 +59,7 @@ export interface LegacyFNFChartRaw {
     player2?: string;
     gfVersion?: string;
     stage?: string;
+    events?: Array<[number, unknown, ...unknown[]]>;
     notes: Array<{
       mustHitSection?: boolean;
       gfSection?: boolean;
@@ -285,7 +286,39 @@ export function parseLegacyFNFChart(
     beatCounter += 4;
   }
 
+  if (Array.isArray(s.events)) {
+    for (const rawEv of s.events) {
+      if (!Array.isArray(rawEv) || rawEv.length < 2) continue;
+      const evTime = Number(rawEv[0]) || 0;
+      const payload = rawEv[1];
+      if (Array.isArray(payload)) {
+        for (const sub of payload) {
+          if (Array.isArray(sub) && sub.length >= 1) {
+            events.push({
+              t: evTime,
+              e: String(sub[0]),
+              v: {
+                value1: sub[1] ?? '',
+                value2: sub[2] ?? '',
+              },
+            });
+          }
+        }
+      } else if (typeof payload === 'string') {
+        events.push({
+          t: evTime,
+          e: payload,
+          v: {
+            value1: rawEv[2] ?? '',
+            value2: rawEv[3] ?? '',
+          },
+        });
+      }
+    }
+  }
+
   notes.sort((a, b) => a.timeMs - b.timeMs || a.lane - b.lane);
+  events.sort((a, b) => a.t - b.t);
   const lastNoteEnd = notes.reduce((max, n) => Math.max(max, n.timeMs + n.sustainLengthMs), 0);
 
   return {

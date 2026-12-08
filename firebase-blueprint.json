@@ -1,0 +1,114 @@
+{
+  "entities": {
+    "CommunitySong": {
+      "title": "Community Song",
+      "description": "User-published Friday Night Funkin' custom song chart stored cleanly for community play.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "artist": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "charter": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "difficulty": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "bpm": { "type": "number" },
+        "scrollSpeed": { "type": "number" },
+        "keyCount": { "type": "number" },
+        "stageId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "playerId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "opponentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "girlfriendId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "durationMs": { "type": "number" },
+        "noteCount": { "type": "number" },
+        "sourceSongId": { "type": "string", "maxLength": 64 },
+        "sourceVariation": { "type": "string", "maxLength": 32 },
+        "instUrl": { "type": "string", "maxLength": 500 },
+        "voicesUrl": { "type": "string", "maxLength": 500 },
+        "compactNotes": { "type": "array", "description": "Native array of flat note maps { t, l, s, k }" },
+        "events": { "type": "array", "description": "Native array of chart event maps { t, e, vStr }" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 500 },
+        "likesCount": { "type": "number" },
+        "playsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "artist",
+        "charter",
+        "difficulty",
+        "bpm",
+        "scrollSpeed",
+        "keyCount",
+        "stageId",
+        "playerId",
+        "opponentId",
+        "girlfriendId",
+        "durationMs",
+        "noteCount",
+        "compactNotes",
+        "events",
+        "authorUid",
+        "authorName",
+        "likesCount",
+        "playsCount",
+        "createdAt"
+      ]
+    },
+    "CommunityWeek": {
+      "title": "Community Week",
+      "description": "User-curated multi-song Week playlist referencing published community or official tracks.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 400 },
+        "bannerColor": { "type": "string", "minLength": 4, "maxLength": 24, "pattern": "^#[0-9a-fA-F]{3,8}$" },
+        "songIds": { "type": "array" },
+        "songSummaries": { "type": "array" },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "authorPhotoUrl": { "type": "string", "maxLength": 500 },
+        "likesCount": { "type": "number" },
+        "playsCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "title",
+        "description",
+        "bannerColor",
+        "songIds",
+        "songSummaries",
+        "authorUid",
+        "authorName",
+        "likesCount",
+        "playsCount",
+        "createdAt"
+      ]
+    },
+    "CommunityLike": {
+      "title": "Community Like",
+      "description": "Per-user atomic like marker preventing duplicate likes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetType": { "type": "string", "enum": ["song", "week"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetType", "targetId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/community_songs/{songId}": {
+      "schema": { "$ref": "#/entities/CommunitySong" },
+      "description": "Publicly browsable community custom charts authored by verified users."
+    },
+    "/community_weeks/{weekId}": {
+      "schema": { "$ref": "#/entities/CommunityWeek" },
+      "description": "Publicly browsable community multi-song Week playlists."
+    },
+    "/community_likes/{likeId}": {
+      "schema": { "$ref": "#/entities/CommunityLike" },
+      "description": "Per-user like records synchronized atomically with target likesCount."
+    }
+  }
+}

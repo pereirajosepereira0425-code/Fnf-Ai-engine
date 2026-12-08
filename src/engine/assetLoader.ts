@@ -8,9 +8,8 @@ import {
 } from './chartParser';
 import { parsePackerTxt, parseSparrowXml } from './sparrowParser';
 import {
-  clampYourMixDisplayKeys,
   generateSoniYourMixNotes,
-  resolveYourMixEngineLanes,
+  resolveYourMixKeySpec,
   YOUR_MIX_MAX_DISPLAY_KEYS,
 } from './inputUtils';
 import type {
@@ -120,6 +119,7 @@ export function resolveIconId(characterId: string): string {
   if (id.includes('bloom')) return 'bloom';
   if (id === 'sonic-exe' || id === 'javier' || id === 'javier_quieto' || id === 'carlos') return 'carlos';
   if (id === 'yourmix-opp' || id === 'yourmix') return 'yourmix';
+  if (id === 'vorex' || id === 'vorex2') return 'vorex';
   return id || 'dad';
 }
 
@@ -227,8 +227,148 @@ export async function loadJson<T>(relPath: string): Promise<T | null> {
  * and scales every frame's coords proportionally while recording `sheetScale = 1 / scale`
  * so `drawSparrowFrame` renders at 100% original world dimensions with zero torn limbs.
  */
-function normalizeOversizedSheet(
+/**
+ * Strips baked chroma green-screen backgrounds or checkerboard/stipple mattes from
+ * Oblivion spritesheets & icons without eroding dark outlines or inner highlights.
+ */
+export function cleanOblivionSpriteMatte(
   img: HTMLImageElement,
+  options?: { isIcon?: boolean }
+): HTMLImageElement | HTMLCanvasElement {
+  if (typeof document === 'undefined' || img.width <= 0 || img.height <= 0) {
+    return img;
+  }
+  const w = img.width;
+  const h = img.height;
+  const c = document.createElement('canvas');
+  c.width = w;
+  c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return img;
+  ctx.drawImage(img, 0, 0);
+
+  let imgData: ImageData;
+  try {
+    imgData = ctx.getImageData(0, 0, w, h);
+  } catch {
+    return img;
+  }
+  const d = imgData.data;
+
+  // Inspect corners to detect solid chroma green-screen baking
+  const cornerPts = [
+    [0, 0],
+    [w - 1, 0],
+    [0, h - 1],
+    [w - 1, h - 1],
+  ];
+  let refR = -1;
+  let refG = -1;
+  let refB = -1;
+  for (const [cx, cy] of cornerPts) {
+    const idx = (cy * w + cx) * 4;
+    if (d[idx + 3] > 180 && d[idx + 1] > Math.max(d[idx], d[idx + 2]) + 10) {
+      refR = d[idx];
+      refG = d[idx + 1];
+      refB = d[idx + 2];
+      break;
+    }
+  }
+
+  let modified = false;
+  for (let i = 0; i < d.length; i += 4) {
+    const a = d[i + 3];
+    if (a === 0) continue;
+    const r = d[i];
+    const g = d[i + 1];
+    const b = d[i + 2];
+    const maxRB = Math.max(r, b);
+    const isOliveOrNeonGreen =
+      (g - maxRB >= 16 && g >= 52 && r <= g - 10 && b <= g - 10) ||
+      (g >= 110 && g > r * 1.24 && g > b * 1.24);
+    const matchesCornerGreen =
+      refG >= 0 &&
+      Math.abs(r - refR) + Math.abs(g - refG) + Math.abs(b - refB) <= 58 &&
+      g > maxRB + 6;
+    if (isOliveOrNeonGreen || matchesCornerGreen) {
+      d[i + 3] = 0;
+      modified = true;
+    } else if (g > maxRB + 6 && g >= 60) {
+      // Soft green fringe despill
+      d[i + 1] = maxRB;
+      modified = true;
+    }
+  }
+
+  // Border flood-fill cleanup for checkerboard/white/stipple backgrounds on Oblivion icons
+  if (options?.isIcon) {
+    const visited = new Uint8Array(w * h);
+    const queue = new Int32Array(w * h);
+    const seedHalf = (xStart: number, xEnd: number) => {
+      let head = 0;
+      let tail = 0;
+      const isBgCandidate = (idx4: number): boolean => {
+        const a = d[idx4 + 3];
+        if (a < 20) return true;
+        const r = d[idx4];
+        const g = d[idx4 + 1];
+        const b = d[idx4 + 2];
+        const maxC = Math.max(r, g, b);
+        const minC = Math.min(r, g, b);
+        const chroma = maxC - minC;
+        // Neutral white / checkerboard grey pixels or dark stray corner dots
+        if (chroma <= 24 && maxC >= 120) return true;
+        if (maxC <= 45 && minC <= 45) {
+          const px = (idx4 >> 2) % w;
+          const py = Math.floor((idx4 >> 2) / w);
+          if (px <= xStart + 6 || px >= xEnd - 6 || py <= 3 || py >= h - 4) return true;
+        }
+        return false;
+      };
+      const push = (px: number, py: number) => {
+        if (px < xStart || px > xEnd || py < 0 || py >= h) return;
+        const p = py * w + px;
+        if (visited[p]) return;
+        visited[p] = 1;
+        if (isBgCandidate(p * 4)) {
+          queue[tail++] = p;
+        }
+      };
+      for (let x = xStart; x <= xEnd; x++) {
+        push(x, 0);
+        push(x, h - 1);
+      }
+      for (let y = 0; y < h; y++) {
+        push(xStart, y);
+        push(xEnd, y);
+      }
+      while (head < tail) {
+        const cur = queue[head++];
+        const cur4 = cur * 4;
+        if (d[cur4 + 3] > 0) {
+          d[cur4 + 3] = 0;
+          modified = true;
+        }
+        const cx = cur % w;
+        const cy = (cur - cx) / w;
+        if (cx > xStart) push(cx - 1, cy);
+        if (cx < xEnd) push(cx + 1, cy);
+        if (cy > 0) push(cx, cy - 1);
+        if (cy < h - 1) push(cx, cy + 1);
+      }
+    };
+    const mid = Math.floor(w / 2);
+    seedHalf(0, mid - 1);
+    if (w > mid) seedHalf(mid, w - 1);
+  }
+
+  if (!modified) return img;
+  ctx.putImageData(imgData, 0, 0);
+  return c;
+}
+
+function normalizeOversizedSheet(
+  img: HTMLImageElement | HTMLCanvasElement,
   frames: SubTextureFrame[]
 ): SparrowAtlasSlice {
   const maxDim = Math.max(img.width, img.height);
@@ -270,7 +410,8 @@ export async function loadSparrowAtlas(baseRelPath: string): Promise<SparrowAtla
   const [img, xml] = await Promise.all([loadImage(`${clean}.png`), loadText(`${clean}.xml`)]);
   if (!img || !xml) return null;
   const parsed = parseSparrowXml(xml);
-  return normalizeOversizedSheet(img, parsed);
+  const prepared = clean.includes('/mods/oblivion/') ? cleanOblivionSpriteMatte(img) : img;
+  return normalizeOversizedSheet(prepared, parsed);
 }
 
 export async function loadPackerAtlas(baseRelPath: string): Promise<SparrowAtlasAsset | null> {
@@ -387,6 +528,10 @@ export async function loadGameplayIcon(
   }
 
   const iconId = resolveIconId(characterId);
+  if (iconId === 'vorex' || characterId === 'vorex' || characterId === 'vorex2' || fallbackId === 'vorex') {
+    const vorexIcon = await loadImage('/mods/oblivion/images/icons/icon-vorex.png');
+    if (vorexIcon) return cleanOblivionSpriteMatte(vorexIcon, { isIcon: true });
+  }
   if (iconId === 'yourmix' || characterId === 'yourmix-opp') {
     return loadImage('/assets/aistudio/20261203_132549_a7a4a9b8.png');
   }
@@ -955,6 +1100,23 @@ export async function loadCharacter(characterId: string): Promise<LoadedCharacte
     );
   }
 
+  // Oblivion (Cruel Whispers) local bundled Psych characters
+  if (
+    !config &&
+    (characterId === 'vorex' ||
+      characterId === 'vorex2' ||
+      characterId === 'bf-oblivion' ||
+      characterId === 'bf-vorex2' ||
+      characterId === 'bf-vorex3' ||
+      characterId === 'bf-vorex4')
+  ) {
+    config = await loadPsychJsonCharacter(
+      characterId,
+      `/mods/oblivion/characters/${characterId}.json`,
+      '/mods/oblivion/images/characters/'
+    );
+  }
+
   // SoniBuild36 local bundled V-Slice characters (Carlos Sonic.exe mod)
   if (
     !config &&
@@ -1076,6 +1238,75 @@ export async function loadCharacter(characterId: string): Promise<LoadedCharacte
   }
 
   return null;
+}
+
+function inferSparrowPrefix(frames: SubTextureFrame[], patterns: RegExp[]): string | null {
+  for (const re of patterns) {
+    const match = frames.find((f) => re.test(f.name));
+    if (match) {
+      return match.name.replace(/\d+$/, '');
+    }
+  }
+  return null;
+}
+
+export async function loadCustomSparrowCharacter(
+  characterId: string,
+  pngDataUrl: string,
+  xmlText: string,
+  flipX = false
+): Promise<LoadedCharacter | null> {
+  if (!pngDataUrl || !xmlText) return null;
+  const img = await new Promise<HTMLImageElement | null>((resolve) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => resolve(null);
+    image.src = pngDataUrl;
+  });
+  if (!img) return null;
+
+  const frames = parseSparrowXml(xmlText);
+  if (frames.length === 0) return null;
+
+  const safeAtlas = normalizeOversizedSheet(img, frames);
+  const idlePrefix =
+    inferSparrowPrefix(frames, [/idle/i, /danceleft/i, /dance/i]) ||
+    frames[0].name.replace(/\d+$/, '');
+  const leftPrefix = inferSparrowPrefix(frames, [/note\s*left(?!.*miss)/i, /singleft(?!.*miss)/i, /left(?!.*miss)/i]) || idlePrefix;
+  const downPrefix = inferSparrowPrefix(frames, [/note\s*down(?!.*miss)/i, /singdown(?!.*miss)/i, /down(?!.*miss)/i]) || idlePrefix;
+  const upPrefix = inferSparrowPrefix(frames, [/note\s*up(?!.*miss)/i, /singup(?!.*miss)/i, /up(?!.*miss)/i]) || idlePrefix;
+  const rightPrefix = inferSparrowPrefix(frames, [/note\s*right(?!.*miss)/i, /singright(?!.*miss)/i, /right(?!.*miss)/i]) || idlePrefix;
+  const missPrefix = inferSparrowPrefix(frames, [/miss/i]) || idlePrefix;
+  const heyPrefix = inferSparrowPrefix(frames, [/hey|cheer/i]) || idlePrefix;
+
+  const firstFrame = frames[0];
+  const rawH = Math.max(100, (firstFrame.frameHeight || firstFrame.height) * safeAtlas.sheetScale);
+  const normScale = Math.min(1.35, Math.max(0.45, 420 / rawH));
+
+  return {
+    id: characterId,
+    config: {
+      name: characterId,
+      renderType: 'sparrow',
+      assetPath: 'custom',
+      flipX,
+      scale: normScale,
+      animations: [
+        { name: 'idle', prefix: idlePrefix, frameRate: 24, looped: false },
+        { name: 'singLEFT', prefix: leftPrefix, frameRate: 24, looped: false },
+        { name: 'singDOWN', prefix: downPrefix, frameRate: 24, looped: false },
+        { name: 'singUP', prefix: upPrefix, frameRate: 24, looped: false },
+        { name: 'singRIGHT', prefix: rightPrefix, frameRate: 24, looped: false },
+        { name: 'singLEFTmiss', prefix: missPrefix, frameRate: 24, looped: false },
+        { name: 'singDOWNmiss', prefix: missPrefix, frameRate: 24, looped: false },
+        { name: 'singUPmiss', prefix: missPrefix, frameRate: 24, looped: false },
+        { name: 'singRIGHTmiss', prefix: missPrefix, frameRate: 24, looped: false },
+        { name: 'hey', prefix: heyPrefix, frameRate: 24, looped: false },
+      ],
+    },
+    type: 'sparrow',
+    sparrowAtlas: safeAtlas,
+  };
 }
 
 const MOD_STAGE_CONFIGS: Record<string, StageConfig> = {
@@ -1546,6 +1777,16 @@ const MOD_STAGE_CONFIGS: Record<string, StageConfig> = {
       gf: { zIndex: 100, position: [660, 800] },
     },
   },
+  vorex: {
+    name: 'Astral Rift (Cruel Whispers · Oblivion)',
+    cameraZoom: 0.78,
+    props: [],
+    characters: {
+      bf: { zIndex: 300, position: [1040, 790], cameraOffsets: [-150, -110] },
+      dad: { zIndex: 200, position: [290, 770], cameraOffsets: [100, 90] },
+      gf: { zIndex: 100, position: [650, 740] },
+    },
+  },
 };
 
 export const YOUR_MIX_BG_URLS: string[] = [
@@ -1570,10 +1811,10 @@ export const YOUR_MIX_BG_URLS: string[] = [
 
 export function applySoniYourMixToChart(
   parsed: ParsedChart,
-  displayKeysRaw: number = YOUR_MIX_MAX_DISPLAY_KEYS
+  displayKeysRaw: number | string = YOUR_MIX_MAX_DISPLAY_KEYS
 ): ParsedChart {
-  const safeDisplayKeys = clampYourMixDisplayKeys(displayKeysRaw);
-  const engineLanes = resolveYourMixEngineLanes(safeDisplayKeys);
+  const keySpec = resolveYourMixKeySpec(displayKeysRaw);
+  const isQ = keySpec.isQuintillion;
   return {
     ...parsed,
     variation: 'your',
@@ -1582,17 +1823,17 @@ export function applySoniYourMixToChart(
     opponentId: 'yourmix-opp',
     girlfriendId: 'none',
     playerId: 'bf-yourmix',
-    keyCount: engineLanes,
-    yourMixKeyCount: safeDisplayKeys,
-    bpm: 200,
+    keyCount: keySpec.engineLanes,
+    yourMixKeyCount: keySpec.numericClamp,
+    bpm: isQ ? 6000 : 200,
     scrollSpeed: 999999,
     opponentColor: '#991b1b',
     playerColor: '#dc2626',
-    displayKeysCount: safeDisplayKeys.toLocaleString('en-US'),
-    displayBpm: '5,484,094,245',
+    displayKeysCount: keySpec.isUltraNines ? keySpec.rawDigitsStr : keySpec.formattedStr,
+    displayBpm: isQ ? '164,522,827,350' : '5,484,094,245',
     displayScrollSpeed: '999999999999999999...',
-    displayNotesCount: '700,000,000,000,000',
-    notes: generateSoniYourMixNotes(parsed.notes, parsed.durationMs, engineLanes),
+    displayNotesCount: isQ ? '2,100,000,000,000,000' : '700,000,000,000,000',
+    notes: generateSoniYourMixNotes(parsed.notes, parsed.durationMs, keySpec.engineLanes, { isQuintillion: isQ }),
     events: parsed.events.filter(
       (ev) => ev.e !== 'CharacterChange+' && ev.e !== 'ChangeStage' && ev.e !== 'ScrollSpeed'
     ),
@@ -1783,6 +2024,97 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
     if (hallwayDark) extraAtlases.set('hallwayDark', hallwayDark);
     if (stairsBg) extraImages.set('stairsBg', stairsBg);
     if (stairsImg) extraImages.set('stairs', stairsImg);
+  } else if (stageId === 'vorex') {
+    const [
+      vorex2Char,
+      bfVorex2Char,
+      bfVorex3Char,
+      bfVorex4Char,
+      v1_1,
+      v1_2,
+      v1_3,
+      v2_bg,
+      v2_clocks,
+      v2_plat,
+      v2_platBroken,
+      v2_blend,
+      v2_ringBack,
+      v2_ringBackBroken,
+      v2_ringFront,
+      v2_ringFrontBroken,
+      v3_bg,
+      v3_light,
+      lightImg,
+      leftHand,
+      rightHand,
+      flareAtlas,
+      screamAtlas,
+      holdSpaceAtlas,
+      qteFinalAtlas,
+      speedlinesAtlas,
+      warpNotesAtlas,
+      warpSplashesAtlas,
+      dustAtlas,
+    ] = await Promise.all([
+      loadCharacter('vorex2'),
+      loadCharacter('bf-vorex2'),
+      loadCharacter('bf-vorex3'),
+      loadCharacter('bf-vorex4'),
+      loadImage('/mods/oblivion/images/stage/first/1.png'),
+      loadImage('/mods/oblivion/images/stage/first/2.png'),
+      loadImage('/mods/oblivion/images/stage/first/3.png'),
+      loadImage('/mods/oblivion/images/stage/second/bg.png'),
+      loadImage('/mods/oblivion/images/stage/second/clocks.png'),
+      loadImage('/mods/oblivion/images/stage/second/platform.png'),
+      loadImage('/mods/oblivion/images/stage/second/platform-broken.png'),
+      loadImage('/mods/oblivion/images/stage/second/platformBlend.png'),
+      loadImage('/mods/oblivion/images/stage/second/platformRingBack.png'),
+      loadImage('/mods/oblivion/images/stage/second/platformRingBack-broken.png'),
+      loadImage('/mods/oblivion/images/stage/second/platformRingFront.png'),
+      loadImage('/mods/oblivion/images/stage/second/platformRingFront-broken.png'),
+      loadImage('/mods/oblivion/images/stage/third/bg.png'),
+      loadImage('/mods/oblivion/images/stage/third/lightblend.png'),
+      loadImage('/mods/oblivion/images/fx/Light.png'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/Left_Hand'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/Right_Hand'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/NightmareFlare'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/BF_Scream_shockwave'),
+      loadSparrowAtlas('/mods/oblivion/images/ui/Hold_Space'),
+      loadSparrowAtlas('/mods/oblivion/images/ui/QTE_Final'),
+      loadSparrowAtlas('/mods/oblivion/images/stage/third/speedlines'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/WARPNOTE_assets'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/WARPnoteSplashes'),
+      loadSparrowAtlas('/mods/oblivion/images/dust/vorexDust'),
+    ]);
+    if (vorex2Char) extraChars.set('vorex2', vorex2Char);
+    if (bfVorex2Char) extraChars.set('bf-vorex2', bfVorex2Char);
+    if (bfVorex3Char) extraChars.set('bf-vorex3', bfVorex3Char);
+    if (bfVorex4Char) extraChars.set('bf-vorex4', bfVorex4Char);
+    if (v1_1) extraImages.set('v1_1', v1_1);
+    if (v1_2) extraImages.set('v1_2', v1_2);
+    if (v1_3) extraImages.set('v1_3', v1_3);
+    if (v2_bg) extraImages.set('v2_bg', v2_bg);
+    if (v2_clocks) extraImages.set('v2_clocks', v2_clocks);
+    if (v2_plat) extraImages.set('v2_plat', v2_plat);
+    if (v2_platBroken) extraImages.set('v2_platBroken', v2_platBroken);
+    if (v2_blend) extraImages.set('v2_blend', v2_blend);
+    if (v2_ringBack) extraImages.set('v2_ringBack', v2_ringBack);
+    if (v2_ringBackBroken) extraImages.set('v2_ringBackBroken', v2_ringBackBroken);
+    if (v2_ringFront) extraImages.set('v2_ringFront', v2_ringFront);
+    if (v2_ringFrontBroken) extraImages.set('v2_ringFrontBroken', v2_ringFrontBroken);
+    if (v3_bg) extraImages.set('v3_bg', v3_bg);
+    if (v3_light) extraImages.set('v3_light', v3_light);
+    if (lightImg) extraImages.set('lightImg', lightImg);
+    if (leftHand) extraAtlases.set('vorexLeftHand', leftHand);
+    if (rightHand) extraAtlases.set('vorexRightHand', rightHand);
+    if (flareAtlas) extraAtlases.set('nightmareFlare', flareAtlas);
+    if (screamAtlas) extraAtlases.set('bfScream', screamAtlas);
+    if (holdSpaceAtlas) extraAtlases.set('holdSpace', holdSpaceAtlas);
+    if (qteFinalAtlas) extraAtlases.set('qteFinal', qteFinalAtlas);
+    if (speedlinesAtlas) extraAtlases.set('speedlines', speedlinesAtlas);
+    if (warpNotesAtlas) extraAtlases.set('warpNotes', warpNotesAtlas);
+    if (warpSplashesAtlas) extraAtlases.set('warpSplashes', warpSplashesAtlas);
+    if (dustAtlas) extraAtlases.set('vorexDust', dustAtlas);
   }
 
   const extraStages = new Map<string, LoadedStage>();
@@ -1826,7 +2158,7 @@ export async function loadSongData(
   difficulty = 'normal',
   variation = 'default',
   catalogEntry?: SongCatalogEntry,
-  yourMixKeysOverride?: number
+  yourMixKeysOverride?: number | string
 ): Promise<ParsedChart> {
   // Handle Local Bundled Mods (e.g. Babs Sneed legacy & SoniBuild36 V-Slice)
   if (catalogEntry?.localMod) {

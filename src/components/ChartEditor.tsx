@@ -26,6 +26,7 @@ import {
   Sparkles,
   Trash2,
   Undo2,
+  UploadCloud,
   Users,
   Volume2,
   VolumeX,
@@ -40,6 +41,7 @@ interface ChartEditorProps {
     updatedChart: ParsedChart,
     customAudio?: { inst?: File; voices?: File }
   ) => void;
+  onPublishToCommunity?: (updatedChart: ParsedChart) => void;
   onClose: () => void;
 }
 
@@ -55,16 +57,27 @@ const QUANT_COLORS: Record<number, string> = {
 const NOTE_KIND_OPTIONS: Array<{ id: NoteKind; label: string; color: string; symbol: string }> = [
   { id: 'normal', label: 'Normal', color: '#31b0d1', symbol: '●' },
   { id: 'hurt', label: 'Mine', color: '#ff2a6d', symbol: '⚠' },
+  { id: 'Warp Note', label: 'Warp', color: '#a855f7', symbol: '🌀' },
   { id: 'heal', label: 'Heal', color: '#28d07d', symbol: '♥' },
   { id: 'hey', label: 'Hey!', color: '#f9cf51', symbol: '★' },
   { id: 'gf', label: 'GF', color: '#c24b99', symbol: '♪' },
+  { id: 'alt', label: 'Alt', color: '#34d399', symbol: '🎶' },
   { id: 'ink', label: 'Ink', color: '#94a3b8', symbol: '🖋' },
   { id: 'orange_bone', label: 'OrgBone', color: '#fb923c', symbol: '🦴' },
   { id: 'blue_bone', label: 'BluBone', color: '#38bdf8', symbol: '💎' },
   { id: 'parry', label: 'Parry', color: '#f472b6', symbol: '🛡' },
   { id: 'dodge', label: 'Dodge', color: '#facc15', symbol: '⚡' },
   { id: 'spraycan', label: 'Spray', color: '#fb7185', symbol: '🧯' },
+  { id: 'weekend-1-lightcan', label: 'LightCan', color: '#fde047', symbol: '💡' },
+  { id: 'weekend-1-kickcan', label: 'KickCan', color: '#fb923c', symbol: '🥫' },
+  { id: 'weekend-1-cockgun', label: 'CockGun', color: '#94a3b8', symbol: '🔫' },
+  { id: 'weekend-1-firegun', label: 'FireGun', color: '#f97316', symbol: '💥' },
   { id: 'fight', label: 'Fight', color: '#ef4444', symbol: '🥊' },
+  { id: 'Tiara', label: 'Tiara', color: '#f472b6', symbol: '👑' },
+  { id: 'Blank1', label: 'Blank1', color: '#e2e8f0', symbol: '⬜' },
+  { id: 'Blank2', label: 'Blank2', color: '#cbd5e1', symbol: '▫️' },
+  { id: 'tiaraMine', label: 'T-Mine', color: '#be123c', symbol: '💢' },
+  { id: 'spoonMine', label: 'S-Mine', color: '#9f1239', symbol: '🥄' },
 ];
 
 const EVENT_PRESETS: Array<{ label: string; e: string; v: unknown }> = [
@@ -75,6 +88,29 @@ const EVENT_PRESETS: Array<{ label: string; e: string; v: unknown }> = [
   { label: 'Zoom 0.75x', e: 'ZoomCamera', v: { zoom: 0.75, duration: 4, mode: 'stage' } },
   { label: 'Cam Bump', e: 'AddCameraZoom', v: { cam: 0.05, hud: 0.06 } },
   { label: 'Shake', e: 'ScreenShake', v: 0.4 },
+  { label: 'BF Speed 2.8x', e: 'ScrollSpeed', v: { scroll: 2.8, absolute: true, duration: 2, strumline: 'player' } },
+  { label: 'Opp Speed 1.4x', e: 'ScrollSpeed', v: { scroll: 1.4, absolute: true, duration: 2, strumline: 'opponent' } },
+  { label: 'Both Speed 3.4x', e: 'ScrollSpeed', v: { scroll: 3.4, absolute: true, duration: 4, strumline: 'both' } },
+  { label: 'Broken Notes On', e: 'Broken Flying Notes', v: { value1: 'true' } },
+  { label: 'Broken Notes Off', e: 'Broken Flying Notes', v: { value1: 'false' } },
+  { label: 'Toggle Health Bar', e: 'HealthBarInvisible', v: {} },
+  { label: 'Red Flash', e: 'extra-events-cameraFlashEvent', v: { color: 10, duration: 4, applyToHud: true } },
+  { label: 'Jumpscare!', e: 'Jumpscare', v: {} },
+  { label: 'Stage → Glitchill', e: 'ChangeStage', v: { stageid: 'glitchill' } },
+  { label: 'Stage → Vorex', e: 'ChangeStage', v: { stageid: 'vorex' } },
+  { label: '🦘 Flare (Jump)', e: 'Flare attack', v: { value1: 'jump' } },
+  { label: '🧎 Flare (Duck)', e: 'Flare attack', v: { value1: 'duck' } },
+  { label: '🦘 Vor Hand (Jump)', e: 'Vor attack', v: { value1: 'jump' } },
+  { label: '🧎 Vor Hand (Duck)', e: 'Vor attack', v: { value1: 'duck' } },
+  { label: '🌌 QTE Hold Space', e: 'Spacebar Event', v: { value1: 'Hold' } },
+  { label: '💥 QTE Mash Space', e: 'Spacebar Event', v: { value1: 'Mash', value2: '128' } },
+  { label: '⏹️ QTE End', e: 'Spacebar Event', v: { value1: '' } },
+  { label: '🌀 Vorex Phase 2', e: 'Vorex Stage Change', v: { value1: '1' } },
+  { label: '🪨 Vorex Break', e: 'Vorex Stage Change', v: { value1: '2' } },
+  { label: '🌠 Vorex Phase 3', e: 'Vorex Stage Change', v: { value1: '3' } },
+  { label: 'Moro Shake', e: 'Moro Screen Shake', v: { value1: '0.02' } },
+  { label: '🦴 Sans Dodge', e: 'TriggerRandomDodge', v: { kind: 'orange' } },
+  { label: '☕ Cup Shot', e: 'TriggerRandomCupShot', v: { type: 'hadoken' } },
   { label: '⚡ Lightning', e: 'PlayAnimation', v: { target: 'stage', anim: 'lightning' } },
   { label: '🧯 Spraycan', e: 'PlayAnimation', v: { target: 'bf', anim: 'cock' } },
   { label: 'Mod: Wave', e: 'SetModchart', v: 'wave' },
@@ -93,7 +129,7 @@ function getQuantTier(rowIdx: number, quant: QuantDiv): number {
   return 3;
 }
 
-export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
+export function ChartEditor({ chart, onPlaytest, onPublishToCommunity, onClose }: ChartEditorProps) {
   const [editorTab, setEditorTab] = useState<'grid' | 'stage' | 'events'>('grid');
   const [stageId, setStageId] = useState<string>(chart.stageId || 'mainStage');
   const [playerId, setPlayerId] = useState<string>(chart.playerId || 'bf');
@@ -118,6 +154,12 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
   const [previewSpeed, setPreviewSpeed] = useState<number>(1.0);
   const [clipboardNotes, setClipboardNotes] = useState<Array<Omit<ChartNote, 'id'> & { relMs: number }>>([]);
   const [selectedEventStep, setSelectedEventStep] = useState<number | null>(null);
+  const [evBuilderType, setEvBuilderType] = useState<string>('ScrollSpeed');
+  const [evStrumTarget, setEvStrumTarget] = useState<'player' | 'opponent' | 'both'>('player');
+  const [evScrollVal, setEvScrollVal] = useState<string>('2.8');
+  const [evScrollDur, setEvScrollDur] = useState<string>('4');
+  const [evV1, setEvV1] = useState<string>('jump');
+  const [evV2, setEvV2] = useState<string>('1');
 
   // Undo / Redo stacks
   const [undoStack, setUndoStack] = useState<Array<{ notes: ChartNote[]; events: ChartEvent[] }>>([]);
@@ -718,6 +760,21 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
             <span className="hidden sm:inline">Export V-Slice</span>
           </button>
 
+          {onPublishToCommunity && (
+            <button
+              type="button"
+              data-testid="editor-publish-btn"
+              onClick={() => {
+                stopPreview();
+                onPublishToCommunity(buildUpdatedChart());
+              }}
+              className="min-h-[38px] inline-flex items-center gap-1.5 rounded-lg bg-[#7c3aed] px-3 py-1.5 text-xs font-extrabold text-white hover:bg-[#8b5cf6] transition-colors cursor-pointer"
+            >
+              <UploadCloud className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Publish</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -1077,24 +1134,37 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
                     className="w-full rounded-lg bg-[#0e0b16] border border-white/15 px-3 py-2.5 text-white font-semibold"
                   >
                     <option value="mainStage">Week 1 — Main Stage</option>
+                    <option value="mainStageErect">Week 1 ERECT — Main Stage</option>
                     <option value="spookyMansion">Week 2 — Spooky Mansion (Lightning)</option>
                     <option value="spookyMansionErect">Week 2 NIGHT — Dark Spooky Mansion</option>
                     <option value="phillyTrain">Week 3 — Philly Train</option>
+                    <option value="phillyTrainErect">Week 3 ERECT — Philly Train</option>
                     <option value="limoRide">Week 4 — Sunset Limo</option>
+                    <option value="limoRideErect">Week 4 ERECT — Sunset Limo</option>
                     <option value="mallXmas">Week 5 — Christmas Mall</option>
+                    <option value="mallXmasErect">Week 5 ERECT — Christmas Mall</option>
                     <option value="mallEvil">Week 5 — Evil Mall</option>
                     <option value="school">Week 6 — Pixel School</option>
+                    <option value="schoolErect">Week 6 ERECT — Pixel School</option>
                     <option value="schoolEvil">Week 6 — Evil School</option>
                     <option value="tankmanBattlefield">Week 7 — Tankman Battlefield</option>
                     <option value="phillyStreets">Weekend 1 — Philly Streets</option>
+                    <option value="phillyStreetsErect">Weekend 1 ERECT — Philly Streets</option>
+                    <option value="darnellErect">Weekend 1 — Darnell Erect</option>
                     <option value="phillyBlazin">Weekend 1 — Philly Blazin (Fight)</option>
                     <option value="sserafim">Collab — LE SSERAFIM Stage</option>
+                    <option value="vorex">Cruel Whispers — Astral Rift (Oblivion)</option>
+                    <option value="fakehill">Carlos Sonic.exe — Fake Hill</option>
+                    <option value="glitchill">Carlos Sonic.exe — Glitched Hill</option>
                     <option value="whittyAlley">Mod — Whitty Alley</option>
                     <option value="whittyAlleyBallistic">Mod — Ballistic Alley</option>
                     <option value="shaggySky">Mod — Shaggy Sky</option>
                     <option value="cupField">Indie Cross — Inkwell Isle</option>
+                    <option value="devilHall">Indie Cross — Nightmare Cuphead Arena</option>
                     <option value="sansHall">Indie Cross — Judgement Hall</option>
                     <option value="bendyFactory">Indie Cross — Joey Drew Studios</option>
+                    <option value="bendyChase">Indie Cross — Nightmare Run Chase</option>
+                    <option value="daveHouse">Dave &amp; Bambi — Dave Backyard</option>
                     <option value="bambiFarm">Dave &amp; Bambi — Cornfield</option>
                     <option value="dave3d">Dave &amp; Bambi — 3D Chaos Void</option>
                     <option value="babsBackyard">Mod — Babs Backyard</option>
@@ -1109,13 +1179,24 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
                     className="w-full rounded-lg bg-[#0e0b16] border border-white/15 px-3 py-2.5 text-white font-semibold"
                   >
                     <option value="bf">Boyfriend (bf)</option>
+                    <option value="bf-dark">Boyfriend Erect (bf-dark)</option>
+                    <option value="bf-oblivion">BF Oblivion (bf-oblivion)</option>
+                    <option value="bf-vorex2">BF Oblivion P2 (bf-vorex2)</option>
+                    <option value="bf-vorex3">BF Freefall (bf-vorex3)</option>
+                    <option value="bf-vorex4">BF Scream (bf-vorex4)</option>
+                    <option value="bf-chase">BF Chase (bf-chase)</option>
                     <option value="bf-car">Boyfriend Car (bf-car)</option>
                     <option value="bf-christmas">Boyfriend Xmas (bf-christmas)</option>
                     <option value="bf-pixel">Boyfriend Pixel (bf-pixel)</option>
                     <option value="bf-holding-gf">BF Holding GF (bf-holding-gf)</option>
                     <option value="pico-playable">Pico Playable (pico-playable)</option>
+                    <option value="pico-dark">Pico Erect (pico-dark)</option>
+                    <option value="pico-pixel">Pico Pixel (pico-pixel)</option>
+                    <option value="pico-holding-nene">Pico Holding Nene (pico-holding-nene)</option>
                     <option value="pico-blazin">Pico Fight (pico-blazin)</option>
                     <option value="bloom">Apple Bloom (bloom)</option>
+                    <option value="sserafim-sakura">Sakura (sserafim-sakura)</option>
+                    <option value="sserafim-kazuha">Kazuha (sserafim-kazuha)</option>
                     <option value="dad">Daddy Dearest (dad)</option>
                     <option value="spooky">Skid &amp; Pump (spooky)</option>
                   </select>
@@ -1131,25 +1212,44 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
                     <option value="dad">Daddy Dearest (dad)</option>
                     <option value="spooky">Skid &amp; Pump (spooky)</option>
                     <option value="monster">Lemon Demon (monster)</option>
+                    <option value="monster-christmas">Monster Xmas (monster-christmas)</option>
                     <option value="pico">Pico (pico)</option>
                     <option value="mom-car">Mommy Mearest (mom-car)</option>
                     <option value="parents-christmas">Parents Xmas (parents-christmas)</option>
                     <option value="senpai">Senpai (senpai)</option>
+                    <option value="senpai-angry">Senpai Angry (senpai-angry)</option>
                     <option value="spirit">Spirit (spirit)</option>
                     <option value="tankman">Tankman (tankman)</option>
                     <option value="darnell">Darnell (darnell)</option>
                     <option value="darnell-blazin">Darnell Fight (darnell-blazin)</option>
                     <option value="sserafim-kazuha">Kazuha (sserafim-kazuha)</option>
                     <option value="sserafim-sakura">Sakura (sserafim-sakura)</option>
+                    <option value="vorex">Vorex P1/P3 (vorex)</option>
+                    <option value="vorex2">Vorex P2 Rift (vorex2)</option>
+                    <option value="sonic-exe">Carlos Sonic.exe (sonic-exe)</option>
+                    <option value="javier">Javier (javier)</option>
+                    <option value="javier_quieto">Javier Quieto (javier_quieto)</option>
+                    <option value="yourmix-opp">Your Mix Entity (yourmix-opp)</option>
                     <option value="whitty">Whitty (whitty)</option>
                     <option value="whittyCrazy">Whitty Ballistic (whittyCrazy)</option>
                     <option value="shaggy">Shaggy (shaggy)</option>
+                    <option value="sshaggy">Super Shaggy (sshaggy)</option>
+                    <option value="wbshaggy">Ultra Instinct Shaggy (wbshaggy)</option>
                     <option value="pshaggy">God Shaggy (pshaggy)</option>
+                    <option value="tricky">Tricky (tricky)</option>
+                    <option value="garcello">Garcello (garcello)</option>
+                    <option value="garghost">Garcello Ghost (garghost)</option>
                     <option value="cuphead">Cuphead (cuphead)</option>
+                    <option value="cuphead-pissed">Cuphead Furious (cuphead-pissed)</option>
+                    <option value="nm-cuphead">Nightmare Cuphead (nm-cuphead)</option>
                     <option value="sans">Sans (sans)</option>
+                    <option value="sans-phase3">Sans Phase 3 (sans-phase3)</option>
+                    <option value="sansNightmare">Nightmare Sans (sansNightmare)</option>
                     <option value="bendy">Bendy (bendy)</option>
+                    <option value="bendy-run">Bendy Chase (bendy-run)</option>
                     <option value="bambi">Bambi (bambi)</option>
                     <option value="bambi-unfair">Expunged (bambi-unfair)</option>
+                    <option value="dave-3d">3D Dave (dave-3d)</option>
                     <option value="babs">Babs Seed (babs)</option>
                   </select>
                 </label>
@@ -1162,12 +1262,17 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
                     className="w-full rounded-lg bg-[#0e0b16] border border-white/15 px-3 py-2.5 text-white font-semibold"
                   >
                     <option value="gf">Girlfriend (gf)</option>
+                    <option value="gf-dark">GF Erect (gf-dark)</option>
                     <option value="gf-car">GF Car (gf-car)</option>
                     <option value="gf-christmas">GF Xmas (gf-christmas)</option>
                     <option value="gf-pixel">GF Pixel (gf-pixel)</option>
                     <option value="gf-tankmen">GF Tankmen (gf-tankmen)</option>
+                    <option value="gf-whitty">GF Whitty (gf-whitty)</option>
+                    <option value="gfjav">GF Javier (gfjav)</option>
                     <option value="pico-speaker">Pico Speaker (pico-speaker)</option>
                     <option value="nene">Nene + A-Bot (nene)</option>
+                    <option value="nene-dark">Nene Erect (nene-dark)</option>
+                    <option value="sserafim-gf">Chaewon Speaker (sserafim-gf)</option>
                     <option value="scootaloo">Scootaloo (scootaloo)</option>
                     <option value="none">None</option>
                   </select>
@@ -1199,20 +1304,138 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
       ) : editorTab === 'events' ? (
         <div className="flex-1 overflow-y-auto p-4 md:p-8 flex justify-center">
           <div className="w-full max-w-3xl space-y-4">
+            {/* Custom Mechanic & Per-Side ScrollSpeed Event Builder */}
+            <div className="rounded-2xl bg-[#161224] border border-white/10 p-5 space-y-3">
+              <h3 className="font-display text-base font-extrabold text-white">
+                🎛️ Custom Mechanic &amp; Per-Side Speed Builder (Sec {sectionIdx + 1})
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+                <select
+                  aria-label="Event Type"
+                  value={evBuilderType}
+                  onChange={(e) => setEvBuilderType(e.target.value)}
+                  className="rounded-lg bg-[#0e0b16] border border-white/15 px-2.5 py-2 text-white font-semibold"
+                >
+                  <option value="ScrollSpeed">ScrollSpeed (Player vs Opp)</option>
+                  <option value="Flare attack">Oblivion — Flare Attack</option>
+                  <option value="Vor attack">Oblivion — Vor Hand Attack</option>
+                  <option value="Spacebar Event">Oblivion — Spacebar QTE</option>
+                  <option value="Vorex Stage Change">Oblivion — Stage Phase</option>
+                  <option value="Moro Screen Shake">Oblivion — Moro Shake</option>
+                  <option value="Bop Speed">Bop Speed</option>
+                  <option value="Broken Flying Notes">SoniBuild36 — Broken Notes</option>
+                  <option value="Set GF Speed">Set GF Speed</option>
+                  <option value="Set Icon Speed">Set Icon Speed</option>
+                  <option value="HealthBarInvisible">Toggle HealthBarVisible</option>
+                  <option value="Jumpscare">SoniBuild36 — Jumpscare</option>
+                  <option value="ChangeStage">ChangeStage</option>
+                  <option value="CharacterChange+">CharacterChange+</option>
+                  <option value="TriggerRandomDodge">Sans / Cup Dodge</option>
+                  <option value="TriggerRandomCupShot">Cuphead Shot</option>
+                  <option value="Play Animation">Play Animation</option>
+                </select>
+
+                {evBuilderType === 'ScrollSpeed' ? (
+                  <>
+                    <select
+                      aria-label="Target Strumline"
+                      value={evStrumTarget}
+                      onChange={(e) => setEvStrumTarget(e.target.value as 'player' | 'opponent' | 'both')}
+                      className="rounded-lg bg-[#0e0b16] border border-white/15 px-2.5 py-2 text-white font-semibold"
+                    >
+                      <option value="player">Player (BF) Only</option>
+                      <option value="opponent">Opponent Only</option>
+                      <option value="both">Both Strumlines</option>
+                    </select>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0.2"
+                      max="20"
+                      aria-label="Target Scroll Speed"
+                      value={evScrollVal}
+                      onChange={(e) => setEvScrollVal(e.target.value)}
+                      placeholder="Speed (e.g. 3.2)"
+                      className="rounded-lg bg-[#0e0b16] border border-white/15 px-2.5 py-2 text-white font-mono-num"
+                    />
+                    <input
+                      type="number"
+                      min="0"
+                      max="64"
+                      aria-label="Tween Steps"
+                      value={evScrollDur}
+                      onChange={(e) => setEvScrollDur(e.target.value)}
+                      placeholder="Duration steps"
+                      className="rounded-lg bg-[#0e0b16] border border-white/15 px-2.5 py-2 text-white font-mono-num"
+                    />
+                  </>
+                ) : (
+                  <>
+                    <input
+                      type="text"
+                      aria-label="Event Value 1"
+                      value={evV1}
+                      onChange={(e) => setEvV1(e.target.value)}
+                      placeholder="Value 1 (jump / duck / Hold / glitchill...)"
+                      className="sm:col-span-2 rounded-lg bg-[#0e0b16] border border-white/15 px-2.5 py-2 text-white font-mono-num"
+                    />
+                    <input
+                      type="text"
+                      aria-label="Event Value 2"
+                      value={evV2}
+                      onChange={(e) => setEvV2(e.target.value)}
+                      placeholder="Value 2 (optional)"
+                      className="rounded-lg bg-[#0e0b16] border border-white/15 px-2.5 py-2 text-white font-mono-num"
+                    />
+                  </>
+                )}
+              </div>
+
+              <button
+                type="button"
+                data-testid="editor-add-custom-event-btn"
+                onClick={() => {
+                  let v: unknown = { value1: evV1, value2: evV2 };
+                  if (evBuilderType === 'ScrollSpeed') {
+                    v = {
+                      scroll: Math.max(0.2, Math.min(20, Number(evScrollVal) || 2)),
+                      absolute: true,
+                      duration: Math.max(0, Number(evScrollDur) || 0),
+                      strumline: evStrumTarget,
+                    };
+                  } else if (evBuilderType === 'ChangeStage') {
+                    v = { stageid: evV1.trim() || 'glitchill' };
+                  } else if (evBuilderType === 'CharacterChange+') {
+                    v = { character: evV2.trim() || 'dad', newchar: evV1.trim() || 'vorex2' };
+                  } else if (evBuilderType === 'TriggerRandomDodge') {
+                    v = { kind: evV1.trim() || 'orange' };
+                  } else if (evBuilderType === 'TriggerRandomCupShot') {
+                    v = { type: evV1.trim() || 'hadoken' };
+                  } else if (evBuilderType === 'HealthBarInvisible' || evBuilderType === 'Jumpscare') {
+                    v = {};
+                  }
+                  handleAddEventAtRow(0, { e: evBuilderType, v });
+                }}
+                className="rounded-lg bg-[#31b0d1] px-4 py-2 text-xs font-extrabold text-[#0b0914] hover:brightness-110 cursor-pointer"
+              >
+                + Insert Custom Event at Sec {sectionIdx + 1}
+              </button>
+            </div>
+
             <div className="rounded-2xl bg-[#161224] border border-white/10 p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="font-display text-lg font-extrabold text-white">
-                  ⚡ Modchart & Camera Events Timeline ({events.length})
+                  ⚡ Modchart &amp; Camera Events Timeline ({events.length})
                 </h3>
                 <button
                   type="button"
                   onClick={() => handleAddEventAtRow(0, EVENT_PRESETS[3])}
                   className="rounded-lg bg-[#ff2a6d] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
                 >
-                  + Add Event at Sec {sectionIdx + 1}
+                  + Add Zoom at Sec {sectionIdx + 1}
                 </button>
               </div>
-              <div className="space-y-2 max-h-[55vh] overflow-y-auto">
+              <div className="space-y-2 max-h-[45vh] overflow-y-auto">
                 {events.map((ev, i) => (
                   <div
                     key={`${ev.t}-${i}`}
@@ -1396,7 +1619,7 @@ export function ChartEditor({ chart, onPlaytest, onClose }: ChartEditorProps) {
                     </button>
 
                     {selectedEventStep === rowIdx && (
-                      <div className="absolute right-0 top-9 z-30 w-44 rounded-xl bg-[#1b152d] border border-white/20 p-1.5 shadow-2xl space-y-1">
+                      <div className="absolute right-0 top-9 z-30 w-52 max-h-64 overflow-y-auto rounded-xl bg-[#1b152d] border border-white/20 p-1.5 shadow-2xl space-y-1">
                         {EVENT_PRESETS.map((preset) => (
                           <button
                             key={preset.label}

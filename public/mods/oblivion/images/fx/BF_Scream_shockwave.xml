@@ -1,0 +1,25 @@
+<?xml version='1.0' encoding='utf-8'?>
+<TextureAtlas imagePath="BF_Scream_shockwave.png">
+	
+	
+	<SubTexture name="Scream effect instance 10000" x="5" y="5" width="426" height="380" frameX="-72" frameY="-128" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10001" x="436" y="5" width="502" height="457" frameX="-18" frameY="-64" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10002" x="944" y="5" width="436" height="437" frameX="-62" frameY="-62" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10003" x="1384" y="5" width="448" height="502" frameX="-84" frameY="-42" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10004" x="1837" y="5" width="532" height="590" frameX="-42" frameY="0" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10005" x="2374" y="5" width="431" height="448" frameX="-108" frameY="-92" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10006" x="2810" y="5" width="502" height="456" frameX="-91" frameY="-92" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10007" x="3318" y="5" width="450" height="420" frameX="-100" frameY="-130" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10008" x="5" y="600" width="422" height="479" frameX="-100" frameY="-91" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10009" x="432" y="600" width="464" height="548" frameX="-67" frameY="-64" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10010" x="902" y="600" width="532" height="571" frameX="-42" frameY="-18" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10011" x="1439" y="600" width="503" height="458" frameX="-18" frameY="-62" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10012" x="1947" y="600" width="504" height="446" frameX="-66" frameY="-64" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10013" x="2456" y="600" width="469" height="499" frameX="-90" frameY="-38" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10014" x="2930" y="600" width="460" height="542" frameX="-86" frameY="0" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10015" x="3396" y="600" width="472" height="530" frameX="-62" frameY="-64" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10016" x="5" y="1176" width="532" height="571" frameX="-42" frameY="-18" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10017" x="542" y="1176" width="482" height="432" frameX="-40" frameY="-92" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10018" x="1028" y="1176" width="540" height="503" frameX="0" frameY="-66" frameWidth="594" frameHeight="612" />
+	<SubTexture name="Scream effect instance 10019" x="1573" y="1176" width="464" height="484" frameX="-74" frameY="-76" frameWidth="594" frameHeight="612" />
+</TextureAtlas>
