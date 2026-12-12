@@ -20,6 +20,7 @@ import { FnfGameLoop } from './engine/fnfGameLoop';
 import {
   resolveActiveKeyCountForChart,
   resolveYourMixKeySpec,
+  YOUR_MIX_5252_STR,
   YOUR_MIX_MAX_DISPLAY_KEYS,
 } from './engine/inputUtils';
 import { beatBattleClient } from './engine/multiplayerClient';
@@ -632,12 +633,28 @@ export default function App() {
     };
   }, [bbProfile, ensureGameLoop, launchOfficialSong, showMultiplayer]);
 
-  // Support ?autostart=1 to enter active gameplay directly
+  // Support ?autostart=1 to enter active gameplay directly (and localhost-only ?captureYourMix5252=1 for real-engine vault capture)
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('autostart') === '1') {
       const bopeebo = SONGS_CATALOG.find((s) => s.id === 'bopeebo') || SONGS_CATALOG[0];
       launchOfficialSong(bopeebo, 'normal', 'default');
+      return;
+    }
+    const isLocal = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    if (isLocal && params.get('captureYourMix5252') === '1') {
+      yourMixKeysRef.current = YOUR_MIX_5252_STR;
+      setYourMixKeys(YOUR_MIX_5252_STR);
+      const soni = SONGS_CATALOG.find((s) => s.id === 'sonibuild36');
+      if (soni) {
+        (window as unknown as { __fnfCapture?: unknown }).__fnfCapture = {
+          isReady: () => document.body.dataset.state === 'playing' && Boolean(loopRef.current && canvasRef.current),
+          start: () => loopRef.current?.startDeterministicCapture() ?? null,
+          step: (ms: number, dtSec: number) => loopRef.current?.stepDeterministicFrame(ms, dtSec) ?? { done: true, songTimeMs: ms },
+          getCanvas: () => canvasRef.current,
+        };
+        void launchOfficialSong(soni, 'hard', 'your');
+      }
     }
   }, [launchOfficialSong]);
 

@@ -12,6 +12,7 @@ import {
   resolveYourMixKeySpec,
   YOUR_MIX_MAX_DISPLAY_KEYS,
 } from './inputUtils';
+import { shouldCleanOblivionGreenMatte } from './vorexHelpers';
 import type {
   CharacterConfig,
   DifficultyId,
@@ -410,7 +411,9 @@ export async function loadSparrowAtlas(baseRelPath: string): Promise<SparrowAtla
   const [img, xml] = await Promise.all([loadImage(`${clean}.png`), loadText(`${clean}.xml`)]);
   if (!img || !xml) return null;
   const parsed = parseSparrowXml(xml);
-  const prepared = clean.includes('/mods/oblivion/') ? cleanOblivionSpriteMatte(img) : img;
+  const prepared = shouldCleanOblivionGreenMatte(clean)
+    ? cleanOblivionSpriteMatte(img, { isIcon: true })
+    : img;
   return normalizeOversizedSheet(prepared, parsed);
 }
 
@@ -1814,26 +1817,31 @@ export function applySoniYourMixToChart(
   displayKeysRaw: number | string = YOUR_MIX_MAX_DISPLAY_KEYS
 ): ParsedChart {
   const keySpec = resolveYourMixKeySpec(displayKeysRaw);
+  const isH = keySpec.isHyper5252;
   const isQ = keySpec.isQuintillion;
   return {
     ...parsed,
     variation: 'your',
     yourMixMode: true,
+    isHyper5252: isH,
     stageId: 'glitchill',
     opponentId: 'yourmix-opp',
     girlfriendId: 'none',
     playerId: 'bf-yourmix',
     keyCount: keySpec.engineLanes,
     yourMixKeyCount: keySpec.numericClamp,
-    bpm: isQ ? 6000 : 200,
+    bpm: isH ? 120_000 : isQ ? 6000 : 200,
     scrollSpeed: 999999,
     opponentColor: '#991b1b',
     playerColor: '#dc2626',
     displayKeysCount: keySpec.isUltraNines ? keySpec.rawDigitsStr : keySpec.formattedStr,
-    displayBpm: isQ ? '164,522,827,350' : '5,484,094,245',
-    displayScrollSpeed: '999999999999999999...',
-    displayNotesCount: isQ ? '2,100,000,000,000,000' : '700,000,000,000,000',
-    notes: generateSoniYourMixNotes(parsed.notes, parsed.durationMs, keySpec.engineLanes, { isQuintillion: isQ }),
+    displayBpm: isH ? '3,290,456,547,000' : isQ ? '164,522,827,350' : '5,484,094,245',
+    displayScrollSpeed: isH ? '999999999999999999999...' : '999999999999999999...',
+    displayNotesCount: keySpec.notesCompactStr,
+    notes: generateSoniYourMixNotes(parsed.notes, parsed.durationMs, keySpec.engineLanes, {
+      isQuintillion: isQ || isH,
+      isHyper5252: isH,
+    }),
     events: parsed.events.filter(
       (ev) => ev.e !== 'CharacterChange+' && ev.e !== 'ChangeStage' && ev.e !== 'ScrollSpeed'
     ),
@@ -2048,13 +2056,26 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
       leftHand,
       rightHand,
       flareAtlas,
+      energyFlaresAtlas,
       screamAtlas,
       holdSpaceAtlas,
+      holdSpacePlaceholderAtlas,
       qteFinalAtlas,
       speedlinesAtlas,
       warpNotesAtlas,
       warpSplashesAtlas,
       dustAtlas,
+      vorexFlaresAtlas,
+      glowPinkImg,
+      glowYellowImg,
+      vorexNotesAtlas,
+      vorexSplashesAtlas,
+      vorexBfIconAtlas,
+      vorexHpThingAtlas,
+      vorexHpFillImg,
+      vorexHpEmptyImg,
+      vorexBadHpImg,
+      vorexCornerImg,
     ] = await Promise.all([
       loadCharacter('vorex2'),
       loadCharacter('bf-vorex2'),
@@ -2078,13 +2099,26 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
       loadSparrowAtlas('/mods/oblivion/images/fx/Left_Hand'),
       loadSparrowAtlas('/mods/oblivion/images/fx/Right_Hand'),
       loadSparrowAtlas('/mods/oblivion/images/fx/NightmareFlare'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/Energy_flares'),
       loadSparrowAtlas('/mods/oblivion/images/fx/BF_Scream_shockwave'),
       loadSparrowAtlas('/mods/oblivion/images/ui/Hold_Space'),
+      loadSparrowAtlas('/mods/oblivion/images/ui/Hold_space_place_holder'),
       loadSparrowAtlas('/mods/oblivion/images/ui/QTE_Final'),
       loadSparrowAtlas('/mods/oblivion/images/stage/third/speedlines'),
       loadSparrowAtlas('/mods/oblivion/images/fx/WARPNOTE_assets'),
       loadSparrowAtlas('/mods/oblivion/images/fx/WARPnoteSplashes'),
       loadSparrowAtlas('/mods/oblivion/images/dust/vorexDust'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/Flares'),
+      loadImage('/mods/oblivion/images/fx/GlowPink.png'),
+      loadImage('/mods/oblivion/images/fx/GlowYellow.png'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/NOTE_assets'),
+      loadSparrowAtlas('/mods/oblivion/images/fx/noteSplashes'),
+      loadSparrowAtlas('/mods/oblivion/images/ui/BFIcon'),
+      loadSparrowAtlas('/mods/oblivion/images/ui/Hp_thing'),
+      loadImage('/mods/oblivion/images/ui/healthBar.png'),
+      loadImage('/mods/oblivion/images/ui/healthBarEmpty.png'),
+      loadImage('/mods/oblivion/images/ui/badhealthBar.png'),
+      loadImage('/mods/oblivion/images/ui/cornerPiece.png'),
     ]);
     if (vorex2Char) extraChars.set('vorex2', vorex2Char);
     if (bfVorex2Char) extraChars.set('bf-vorex2', bfVorex2Char);
@@ -2105,11 +2139,24 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
     if (v3_bg) extraImages.set('v3_bg', v3_bg);
     if (v3_light) extraImages.set('v3_light', v3_light);
     if (lightImg) extraImages.set('lightImg', lightImg);
+    if (glowPinkImg) extraImages.set('glowPink', glowPinkImg);
+    if (glowYellowImg) extraImages.set('glowYellow', glowYellowImg);
+    if (vorexHpFillImg) extraImages.set('vorexHpFill', vorexHpFillImg);
+    if (vorexHpEmptyImg) extraImages.set('vorexHpEmpty', vorexHpEmptyImg);
+    if (vorexBadHpImg) extraImages.set('vorexBadHp', vorexBadHpImg);
+    if (vorexCornerImg) extraImages.set('vorexCorner', vorexCornerImg);
     if (leftHand) extraAtlases.set('vorexLeftHand', leftHand);
     if (rightHand) extraAtlases.set('vorexRightHand', rightHand);
     if (flareAtlas) extraAtlases.set('nightmareFlare', flareAtlas);
+    if (energyFlaresAtlas) extraAtlases.set('energyFlares', energyFlaresAtlas);
+    if (vorexFlaresAtlas) extraAtlases.set('vorexFlares', vorexFlaresAtlas);
+    if (vorexNotesAtlas) extraAtlases.set('vorexNotes', vorexNotesAtlas);
+    if (vorexSplashesAtlas) extraAtlases.set('vorexSplashes', vorexSplashesAtlas);
+    if (vorexBfIconAtlas) extraAtlases.set('vorexBfIcon', vorexBfIconAtlas);
+    if (vorexHpThingAtlas) extraAtlases.set('vorexHpThing', vorexHpThingAtlas);
     if (screamAtlas) extraAtlases.set('bfScream', screamAtlas);
     if (holdSpaceAtlas) extraAtlases.set('holdSpace', holdSpaceAtlas);
+    if (holdSpacePlaceholderAtlas) extraAtlases.set('holdSpacePlaceholder', holdSpacePlaceholderAtlas);
     if (qteFinalAtlas) extraAtlases.set('qteFinal', qteFinalAtlas);
     if (speedlinesAtlas) extraAtlases.set('speedlines', speedlinesAtlas);
     if (warpNotesAtlas) extraAtlases.set('warpNotes', warpNotesAtlas);
@@ -2136,6 +2183,13 @@ export async function loadStage(stageId: string): Promise<LoadedStage> {
     if (cardZone) extraImages.set('s1ZoneCircle', cardZone);
     if (cardWeek) extraImages.set('s1Week', cardWeek);
     if (cardAct1) extraImages.set('s1Act1', cardAct1);
+  } else if (stageId === 'glitchill') {
+    const [screamerAtlas, eyeImg] = await Promise.all([
+      loadSparrowAtlas('/mods/sonibuild36/images/javiergrito_rebuilt'),
+      loadImage('/assets/aistudio/20261203_132549_a7a4a9b8.png'),
+    ]);
+    if (screamerAtlas) extraAtlases.set('javiergrito', screamerAtlas);
+    if (eyeImg) extraImages.set('yourmixEye', eyeImg);
   }
 
   return {

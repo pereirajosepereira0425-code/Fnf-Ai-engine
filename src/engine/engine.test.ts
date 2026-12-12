@@ -47,15 +47,24 @@ import {
   shouldDrawShaggySoloLegs,
   shouldFlipCharacter,
   generateSoniYourMixNotes,
+  computeEyeJumpscarePose,
+  computeYourMixScaledHitsBig,
+  YOUR_MIX_5252_DIGITS,
+  YOUR_MIX_5252_STR,
+  YOUR_MIX_5252_TARGET_NOTES,
+  YOUR_MIX_5252_TARGET_NOTES_BIG_STR,
   YOUR_MIX_777_DIGITS,
   YOUR_MIX_MAX_DISPLAY_KEYS,
   YOUR_MIX_MAX_ENGINE_LANES,
   YOUR_MIX_QUINTILLION_STR,
   YOUR_MIX_QUINTILLION_TARGET_NOTES,
+  YOUR_MIX_QUINTILLION_TARGET_NOTES_BIG_STR,
   YOUR_MIX_STANDARD_ENGINE_LANES,
   YOUR_MIX_TARGET_NOTES,
+  YOUR_MIX_TARGET_NOTES_BIG_STR,
   YOUR_MIX_ULTRA_NINES_STR,
 } from './inputUtils';
+import { FNF_MOD_MECHANICS, FNF_MOD_MECHANICS_COUNT, pickModMechanicAtTime } from './fnfModMechanics';
 import { applySoniYourMixToChart, resolveEffectiveVariation, resolveIconId } from './assetLoader';
 import {
   buildAllWeekVocalPool,
@@ -82,7 +91,29 @@ import {
   noteMapsToCompactTuples,
   sanitizeNoteMapsForFirestore,
 } from './communityService';
-import { formatRecDuration, sanitizeRecordingFilename } from './recorder';
+import {
+  buildRecordingQualityLadder,
+  computeAudioMasterVideoTimestampUs,
+  computeMonotonicFrameTimestampUs,
+  computeSyncedAudioTimestampUs,
+  formatRecDuration,
+  pickWebCodecsVideoCandidates,
+  sanitizeRecordingFilename,
+} from './recorder';
+import { getVaultRenderDimensions, isOwnerVaultUser, YOUR_MIX_VAULT_CLIPS } from './yourMixOfflineExporter';
+import {
+  buildVorexWarningSoundSchedule,
+  computeVorexFireballMotion,
+  resolveVorexFireballAssets,
+  shouldCleanOblivionGreenMatte,
+  VOREX_HOLD_END_PREFIXES,
+  VOREX_HOLD_PIECE_PREFIXES,
+  VOREX_NOTE_PREFIXES,
+  VOREX_SPLASH_PREFIXES,
+  VOREX_STRUM_CONFIRM_PREFIXES,
+  VOREX_STRUM_PRESS_PREFIXES,
+  VOREX_STRUM_STATIC_PREFIXES,
+} from './vorexHelpers';
 
 test('Conductor timing calculates beats, steps, and BPM changes accurately', () => {
   const snap0 = evaluateConductor(0, [{ t: 0, b: 0, bpm: 120 }]);
@@ -797,7 +828,8 @@ test('Babs Seed gfSection routing, SoniBuild36 ScrollSpeed, and exclusive Your M
   assert.equal(resolveIconId(soniYour.opponentId), 'yourmix');
   assert.equal(soniYour.displayKeysCount, '5,484,094,245');
   assert.equal(soniYour.displayBpm, '5,484,094,245');
-  assert.equal(soniYour.displayNotesCount, '700,000,000,000,000');
+  assert.ok(soniYour.displayNotesCount?.includes('(60 digits)'), `Expected 60-digit note label, got ${soniYour.displayNotesCount}`);
+  assert.equal(YOUR_MIX_TARGET_NOTES_BIG_STR.length, 60);
   assert.ok(soniYour.displayScrollSpeed?.startsWith('999'));
 
   // Exclusive Your Mix key scroller keeps 5,484,094,245 at 128 lanes, and unlocks 512 1px lanes ONLY for multi-nine (285x9)
@@ -914,7 +946,8 @@ test('SoniBuild36 Your Mix 777-digit mode maps to 512 1px lanes, 3x density, and
   assert.equal(q777Your.keyCount, 512);
   assert.equal(q777Your.bpm, 6000);
   assert.equal(q777Your.displayBpm, '164,522,827,350');
-  assert.equal(q777Your.displayNotesCount, '2,100,000,000,000,000');
+  assert.ok(q777Your.displayNotesCount?.includes('(90 digits)'), `Expected 90-digit note label, got ${q777Your.displayNotesCount}`);
+  assert.equal(YOUR_MIX_QUINTILLION_TARGET_NOTES_BIG_STR.length, 90);
 
   const q777Mechs = q777Your.notes.filter((n) => n.kind && n.kind !== 'normal').length;
   const stdMechs = stdYour.notes.filter((n) => n.kind && n.kind !== 'normal').length;
@@ -933,6 +966,64 @@ test('SoniBuild36 Your Mix 777-digit mode maps to 512 1px lanes, 3x density, and
 
   const fallbackGenerated = generateSoniYourMixNotes(60000, 60000, 512, { isQuintillion: true });
   assert.ok(fallbackGenerated.length > 500);
+});
+
+test('SoniBuild36 Your Mix 5,252-digit mode uses strictly 5 and 2 digits, full-song coverage, and 180 mod mechanics', () => {
+  assert.equal(YOUR_MIX_5252_DIGITS, 5252);
+  assert.equal(YOUR_MIX_5252_STR.length, 5252);
+  assert.match(YOUR_MIX_5252_STR, /^[52]{5252}$/, 'Every digit of 5,252-digit key count must be 5 or 2');
+
+  const spec = resolveYourMixKeySpec(YOUR_MIX_5252_STR);
+  assert.equal(spec.isHyper5252, true);
+  assert.equal(spec.isQuintillion, false);
+  assert.equal(spec.isUltraNines, false);
+  assert.equal(spec.engineLanes, 512);
+  assert.equal(spec.notesTarget, YOUR_MIX_5252_TARGET_NOTES);
+  assert.ok(spec.formattedStr.includes('(5252 digits)'));
+  assert.ok(spec.compactBadgeStr.startsWith('525252525252'));
+
+  // Formatted badge string round-trips back to the 5,252-digit spec with only 5s and 2s
+  const roundTrip = resolveYourMixKeySpec(spec.formattedStr);
+  assert.equal(roundTrip.isHyper5252, true);
+  assert.match(roundTrip.rawDigitsStr, /^[52]{5252}$/);
+
+  const soniBase = path.resolve(process.cwd(), 'public/mods/sonibuild36');
+  const soniMeta = JSON.parse(
+    fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-metadata.json'), 'utf8')
+  );
+  const soniChart = JSON.parse(
+    fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-chart.json'), 'utf8')
+  );
+  const h5252Your = applySoniYourMixToChart(
+    parseVSliceChart('sonibuild36', soniMeta, soniChart, 'hard', 'your'),
+    YOUR_MIX_5252_STR
+  );
+  assert.equal(h5252Your.isHyper5252, true);
+  assert.equal(h5252Your.keyCount, 512);
+  assert.equal(h5252Your.bpm, 120_000);
+  assert.equal(h5252Your.displayBpm, '3,290,456,547,000');
+  assert.ok(h5252Your.displayNotesCount?.includes('(120 digits)'), `Expected 120-digit note label, got ${h5252Your.displayNotesCount}`);
+  assert.equal(YOUR_MIX_5252_TARGET_NOTES_BIG_STR.length, 120);
+  const target5252Big = BigInt(YOUR_MIX_5252_TARGET_NOTES_BIG_STR);
+  const hit1Big = computeYourMixScaledHitsBig(1, 90_000, target5252Big);
+  const hitFullBig = computeYourMixScaledHitsBig(90_000, 90_000, target5252Big);
+  assert.ok(hit1Big.toString().length >= 114, `Expected >= 114 combo digits from hit #1, got ${hit1Big.toString().length}`);
+  assert.equal(hitFullBig, target5252Big);
+  assert.equal(computeYourMixScaledHitsBig(0, 90_000, target5252Big), 0n);
+
+  const q1 = h5252Your.notes.filter((n) => n.timeMs < 45_000).length;
+  const q2 = h5252Your.notes.filter((n) => n.timeMs >= 45_000 && n.timeMs < 90_000).length;
+  const q3 = h5252Your.notes.filter((n) => n.timeMs >= 90_000 && n.timeMs < 135_000).length;
+  const q4 = h5252Your.notes.filter((n) => n.timeMs >= 135_000).length;
+  assert.ok(q1 > 6000 && q2 > 6000 && q3 > 6000 && q4 > 6000, `5252-digit chart must span all quarters: ${q1}/${q2}/${q3}/${q4}`);
+
+  // 180-mod mechanics roster
+  assert.equal(FNF_MOD_MECHANICS_COUNT, FNF_MOD_MECHANICS.length);
+  assert.ok(FNF_MOD_MECHANICS_COUNT >= 170, `Expected full mod mechanics roster, got ${FNF_MOD_MECHANICS_COUNT}`);
+  const m0 = pickModMechanicAtTime(0, 950);
+  const m1 = pickModMechanicAtTime(950, 950);
+  assert.equal(m0.id, 1);
+  assert.equal(m1.id, 2);
 });
 
 test('Beat Battle MS precision scoring rewards lower millisecond offsets strictly', () => {
@@ -1001,12 +1092,166 @@ test('Community Firestore note tuple serialization avoids nested arrays and roun
   assert.deepEqual(roundTripped, tuples);
 });
 
-test('Gameplay Recorder duration formatting and MP4-only filenames stay safe and deterministic', () => {
+test('Gameplay Recorder selects HD-capable MP4 codecs, monotonic timestamps, and safe MP4 filenames', () => {
   assert.equal(formatRecDuration(0), '0:00');
   assert.equal(formatRecDuration(65400), '1:05');
   assert.equal(sanitizeRecordingFilename('Oblivion (Cruel Whispers)!'), 'fnf-ai-engine-oblivion-cruel-whispers.mp4');
   assert.equal(sanitizeRecordingFilename('   '), 'fnf-ai-engine-gameplay.mp4');
+
+  const fhdCandidates = pickWebCodecsVideoCandidates(1920, 1080);
+  assert.equal(fhdCandidates[0].codec, 'avc1.64002A', '1080p60 must prefer H.264 High Level 4.2');
+  assert.equal(fhdCandidates.some((c) => c.codec === 'avc1.42E01E'), false);
+
+  const hdCandidates = pickWebCodecsVideoCandidates(1280, 720);
+  assert.equal(hdCandidates[0].codec, 'avc1.420028');
+  assert.equal(
+    hdCandidates.some((c) => c.codec === 'avc1.42E01E'),
+    false,
+    'HD 1280x720 must exclude H.264 Level 3.0 (avc1.42E01E)'
+  );
+
+  assert.equal(computeMonotonicFrameTimestampUs(-1, 0), 0);
+  assert.equal(computeMonotonicFrameTimestampUs(0, 16_667), 16_667);
+  assert.equal(computeMonotonicFrameTimestampUs(16_667, 16_667), 17_667);
+  assert.equal(computeMonotonicFrameTimestampUs(17_667, 4_200_000), 4_200_000);
+
+  // Small jitter keeps contiguous audio crackle-free; large lag snaps tightly to shared video clock
+  assert.equal(computeSyncedAudioTimestampUs(100_000, 140_000, 80_000), 100_000);
+  assert.equal(computeSyncedAudioTimestampUs(100_000, 350_000, 80_000), 350_000);
+
+  // Quality ladder opens at 12K 240fps and steps down smoothly to the GPU/browser max
+  const ladderYT = buildRecordingQualityLadder('max-12k-240', false, true);
+  assert.equal(ladderYT[0].width, 11520);
+  assert.equal(ladderYT[0].height, 6480);
+  assert.equal(ladderYT[0].fps, 240);
+  const ladderTT = buildRecordingQualityLadder('max-12k-240', true, false);
+  assert.equal(ladderTT[0].width, 6480);
+  assert.equal(ladderTT[0].height, 11520);
+
+  // Audio-Master-Clock interpolation stays strictly locked to encoded audio + capped 100ms delta
+  assert.equal(computeAudioMasterVideoTimestampUs(-1, 0, 0), 0);
+  assert.equal(computeAudioMasterVideoTimestampUs(0, 20_000, 12), 32_000);
+  assert.equal(computeAudioMasterVideoTimestampUs(32_000, 20_000, 5_000), 120_000);
+
+  // Private Creator Vault is strictly restricted to the owner account
+  assert.equal(isOwnerVaultUser('pereirajosepereira0425@gmail.com'), true);
+  assert.equal(isOwnerVaultUser('  PEREIRAJOSEPEREIRA0425@GMAIL.COM '), true);
+  assert.equal(isOwnerVaultUser(null), false);
+  assert.equal(isOwnerVaultUser(''), false);
+  assert.equal(isOwnerVaultUser('randomplayer@gmail.com'), false);
+  assert.deepEqual(getVaultRenderDimensions('youtube'), { width: 1920, height: 1080, fps: 60, bitrate: 22_000_000 });
+  assert.deepEqual(getVaultRenderDimensions('tiktok'), { width: 1080, height: 1920, fps: 60, bitrate: 22_000_000 });
+  assert.equal(YOUR_MIX_VAULT_CLIPS.length, 3);
 });
+
+test('Your Mix eye jumpscare mirrors javiergrito_rebuilt Sparrow rig cadence and preserves chart events', () => {
+  const soniBase = path.resolve(process.cwd(), 'public/mods/sonibuild36');
+  const xmlText = fs.readFileSync(path.join(soniBase, 'images/javiergrito_rebuilt.xml'), 'utf8');
+  const atlasFrames = parseSparrowXml(xmlText);
+  const screamer = atlasFrames.filter((f) => f.name.startsWith('Screamer'));
+  assert.equal(screamer.length, 39);
+
+  // Frame 0 rises from the bottom-center trim rect (-frameX=416, -frameY=498, 512x222)
+  const p0 = computeEyeJumpscarePose(screamer[0], 0, screamer.length, 1280, 720);
+  assert.equal(p0.isFullScream, false);
+  assert.ok(p0.cy > 550, `Expected rising frame 0 near bottom edge, got cy=${p0.cy}`);
+
+  // Frame 13 lunges huge across screen approaching full scream
+  const p13 = computeEyeJumpscarePose(screamer[13], 13, screamer.length, 1280, 720);
+  assert.ok(p13.drawW > p0.drawW * 2, 'Expected frame 13 eye lunge to scale dramatically wider than frame 0');
+
+  // Held full-screen frames 24 & 25 share the exact atlas tile (x=2560, y=0) so tilt/shake stay synchronized
+  const p24 = computeEyeJumpscarePose(screamer[24], 24, screamer.length, 1280, 720);
+  const p25 = computeEyeJumpscarePose(screamer[25], 25, screamer.length, 1280, 720);
+  const p28 = computeEyeJumpscarePose(screamer[28], 28, screamer.length, 1280, 720);
+  assert.equal(p24.isFullScream, true);
+  assert.equal(Math.sign(p24.rotationRad), Math.sign(p25.rotationRad));
+  assert.notEqual(p24.cx, p28.cx, 'Distinct Screamer keyframe tiles must snap to new jitter positions');
+
+  const soniMeta = JSON.parse(fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-metadata.json'), 'utf8'));
+  const soniChart = JSON.parse(fs.readFileSync(path.join(soniBase, 'data/songs/song342/song342-chart.json'), 'utf8'));
+  const h5252Your = applySoniYourMixToChart(
+    parseVSliceChart('sonibuild36', soniMeta, soniChart, 'hard', 'your'),
+    YOUR_MIX_5252_STR
+  );
+  const jumpscares = h5252Your.events.filter((ev) => ev.e === 'Jumpscare').map((ev) => ev.t);
+  assert.deepEqual(jumpscares, [66450, 174900]);
+});
+
+test('Cruel Whispers Oblivion (vorex) authentic fireballs, NOTE_assets XML, real OGG schedules, and matte scoping', () => {
+  const obBase = path.resolve(process.cwd(), 'public/mods/oblivion');
+  const noteFrames = parseSparrowXml(fs.readFileSync(path.join(obBase, 'images/fx/NOTE_assets.xml'), 'utf8'));
+  const splashFrames = parseSparrowXml(fs.readFileSync(path.join(obBase, 'images/fx/noteSplashes.xml'), 'utf8'));
+  const energyFrames = parseSparrowXml(fs.readFileSync(path.join(obBase, 'images/fx/Energy_flares.xml'), 'utf8'));
+  const flareFrames = parseSparrowXml(fs.readFileSync(path.join(obBase, 'images/fx/Flares.xml'), 'utf8'));
+
+  for (const dir of [0, 1, 2, 3] as const) {
+    assert.ok(getFramesByPrefix(noteFrames, VOREX_NOTE_PREFIXES[dir]).length > 0, `Missing note prefix for ${dir}`);
+    assert.ok(getFramesByPrefix(noteFrames, VOREX_STRUM_STATIC_PREFIXES[dir]).length > 0, `Missing strum static for ${dir}`);
+    assert.ok(getFramesByPrefix(noteFrames, VOREX_STRUM_PRESS_PREFIXES[dir]).length > 0, `Missing strum press for ${dir}`);
+    assert.ok(getFramesByPrefix(noteFrames, VOREX_STRUM_CONFIRM_PREFIXES[dir]).length > 0, `Missing strum confirm for ${dir}`);
+    assert.ok(getFramesByPrefix(noteFrames, VOREX_HOLD_PIECE_PREFIXES[dir]).length > 0, `Missing hold piece for ${dir}`);
+    assert.ok(getFramesByPrefix(noteFrames, VOREX_HOLD_END_PREFIXES[dir]).length > 0, `Missing hold end for ${dir}`);
+    assert.ok(getFramesByPrefix(splashFrames, VOREX_SPLASH_PREFIXES[dir]).length > 0, `Missing splash prefix for ${dir}`);
+  }
+  assert.equal(VOREX_HOLD_END_PREFIXES[0], 'pruple end hold');
+
+  const jumpAssets = resolveVorexFireballAssets('jump');
+  assert.equal(jumpAssets.energyPrefix, 'Flare Pink instance 1');
+  assert.equal(jumpAssets.orbPrefix, 'FlareJump instance 1');
+  assert.equal(jumpAssets.glowKey, 'glowPink');
+  assert.ok(getFramesByPrefix(energyFrames, jumpAssets.energyPrefix).length > 0);
+  assert.ok(getFramesByPrefix(flareFrames, jumpAssets.orbPrefix).length > 0);
+
+  const duckAssets = resolveVorexFireballAssets('duck');
+  assert.equal(duckAssets.energyPrefix, 'Flare Yellow instance 1');
+  assert.equal(duckAssets.orbPrefix, 'FlareDuck instance 1');
+  assert.equal(duckAssets.glowKey, 'glowYellow');
+  assert.ok(getFramesByPrefix(energyFrames, duckAssets.energyPrefix).length > 0);
+  assert.ok(getFramesByPrefix(flareFrames, duckAssets.orbPrefix).length > 0);
+  assert.ok(duckAssets.laneY < jumpAssets.laneY, 'Duck fireball lane must fly higher (smaller Y) than Jump fireball lane');
+
+  const flareCues = buildVorexWarningSoundSchedule('flare', 315.79, 1);
+  assert.deepEqual(
+    flareCues.map((c) => c.key),
+    ['vorexBap1', 'vorexBap2', 'vorexBap3', 'fireBallCloseIn', 'fireAttack1', 'fireBallThrow']
+  );
+  assert.ok(flareCues[1].delaySec > flareCues[0].delaySec && flareCues[2].delaySec > flareCues[1].delaySec);
+
+  const handCues = buildVorexWarningSoundSchedule('hand', 315.79, 1);
+  assert.deepEqual(
+    handCues.map((c) => c.key),
+    ['vorexBap1', 'vorexBap2', 'vorexBap3', 'powerWaveCharge']
+  );
+
+  for (const cue of [...flareCues, ...handCues]) {
+    const fileMap: Record<string, string> = {
+      vorexBap1: 'sounds/bap.ogg',
+      vorexBap2: 'sounds/bap2.ogg',
+      vorexBap3: 'sounds/bap3.ogg',
+      fireBallCloseIn: 'sounds/fireBallCloseIn.ogg',
+      fireAttack1: 'sounds/FireAttack1.ogg',
+      fireBallThrow: 'sounds/fireBallThrow.ogg',
+      powerWaveCharge: 'sounds/powerWaveCharge.ogg',
+    };
+    assert.ok(fs.existsSync(path.join(obBase, fileMap[cue.key])), `Missing Oblivion sound ${fileMap[cue.key]}`);
+  }
+
+  const mWindup = computeVorexFireballMotion('jump', 200, 900, 1250);
+  const mSweep = computeVorexFireballMotion('jump', 900, 900, 1250);
+  assert.equal(mWindup.inWindup, true);
+  assert.equal(mWindup.showStreak, false);
+  assert.equal(mSweep.inWindup, false);
+  assert.equal(mSweep.showStreak, true);
+  assert.ok(mSweep.x > mWindup.x + 250, 'Fireball must launch sharply rightward toward BF');
+  assert.ok(Math.abs(mSweep.y - jumpAssets.laneY) <= 15, 'Fireball stays horizontally locked on target lane');
+
+  assert.equal(shouldCleanOblivionGreenMatte('/mods/oblivion/images/icons/icon-vorex.png'), true);
+  assert.equal(shouldCleanOblivionGreenMatte('/mods/oblivion/images/fx/NOTE_assets.png'), false);
+  assert.equal(shouldCleanOblivionGreenMatte('/mods/oblivion/images/fx/noteSplashes.png'), false);
+  assert.equal(shouldCleanOblivionGreenMatte('/mods/oblivion/images/ui/cornerPiece.png'), false);
+});
+
 
 
 

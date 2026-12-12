@@ -83,6 +83,11 @@ export class RhythmAudioEngine {
     return this.recordDest?.stream ?? null;
   }
 
+  getSampleRate(): number {
+    this.ensureContext();
+    return this.ctx?.sampleRate || 48000;
+  }
+
   setVolume(volume: number, muted: boolean): void {
     this.volume = Math.max(0, Math.min(1, volume));
     this.muted = muted;
@@ -140,6 +145,10 @@ export class RhythmAudioEngine {
   }
 
   playSfx(key: string, volumeScale = 1): void {
+    this.playScheduledSfx(key, 0, volumeScale);
+  }
+
+  playScheduledSfx(key: string, delaySec = 0, volumeScale = 1): void {
     const ctx = this.ensureContext();
     const buf = this.sfxCache.get(key);
     if (!ctx || !buf || !this.sfxGain) return;
@@ -150,67 +159,39 @@ export class RhythmAudioEngine {
       g.gain.value = volumeScale;
       src.connect(g);
       g.connect(this.sfxGain);
-      src.start();
+      const startAt = delaySec > 0 ? ctx.currentTime + delaySec : ctx.currentTime;
+      src.start(startAt);
     } catch {
       // Ignore audio errors when context isn't unlocked yet
     }
   }
 
   /**
-   * Plays Cruel Whispers Oblivion's iconic 3-beat rising metallic chime warning ("ting... ting... TING!")
-   * cleanly scheduled on the WebAudio clock across beat 0, +1 beat, and +2 beats before impact at beat 3.
+   * Plays Cruel Whispers Oblivion's authentic 3-beat rising metallic chimes ("bap... bap2... bap3!")
+   * using the real `.ogg` samples scheduled cleanly on the WebAudio clock.
    */
   playVorexWarningChimes(beatMs = 315.79): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.sfxGain) return;
-    const now = ctx.currentTime + 0.01;
     const beatSec = Math.max(0.14, Math.min(0.6, beatMs / 1000)) / Math.max(0.5, this.playbackRate || 1);
-    // Rising D6 -> F6 -> A6 crystal metallic strike matching "ting... ting... TING!"
-    const strikes: Array<{ at: number; f1: number; f2: number; gain: number; decay: number }> = [
-      { at: 0, f1: 1174.66, f2: 2349.32, gain: 0.24, decay: 0.22 },
-      { at: beatSec, f1: 1396.91, f2: 2793.83, gain: 0.30, decay: 0.24 },
-      { at: beatSec * 2, f1: 1760.0, f2: 3520.0, gain: 0.46, decay: 0.44 },
-    ];
-    try {
-      for (const s of strikes) {
-        const t = now + s.at;
-        const oscA = ctx.createOscillator();
-        const oscB = ctx.createOscillator();
-        const oscBell = ctx.createOscillator();
-        const env = ctx.createGain();
-        oscA.type = 'triangle';
-        oscB.type = 'sine';
-        oscBell.type = 'sine';
-        oscA.frequency.setValueAtTime(s.f1, t);
-        oscB.frequency.setValueAtTime(s.f2, t);
-        oscBell.frequency.setValueAtTime(s.f2 * 1.498, t);
+    const hasRealBaps =
+      this.sfxCache.has('vorexBap1') &&
+      this.sfxCache.has('vorexBap2') &&
+      this.sfxCache.has('vorexBap3');
 
-        const gB = ctx.createGain();
-        gB.gain.setValueAtTime(0.62, t);
-        const gBell = ctx.createGain();
-        gBell.gain.setValueAtTime(0.28, t);
+    if (hasRealBaps) {
+      this.playScheduledSfx('vorexBap1', 0, 0.72);
+      this.playScheduledSfx('vorexBap2', beatSec, 0.78);
+      this.playScheduledSfx('vorexBap3', beatSec * 2, 0.90);
+      return;
+    }
 
-        env.gain.setValueAtTime(0.0001, t);
-        env.gain.linearRampToValueAtTime(s.gain, t + 0.008);
-        env.gain.exponentialRampToValueAtTime(0.0008, t + s.decay);
-
-        oscA.connect(env);
-        oscB.connect(gB);
-        gB.connect(env);
-        oscBell.connect(gBell);
-        gBell.connect(env);
-        env.connect(this.sfxGain);
-
-        oscA.start(t);
-        oscB.start(t);
-        oscBell.start(t);
-        const stopAt = t + s.decay + 0.03;
-        oscA.stop(stopAt);
-        oscB.stop(stopAt);
-        oscBell.stop(stopAt);
-      }
-    } catch {
-      // Ignore if AudioContext not active
+    // Minimal fallback only if real .ogg samples are not yet decoded
+    const fallbackKey = this.sfxCache.has('vorexBap1') ? 'vorexBap1' : null;
+    if (fallbackKey) {
+      this.playScheduledSfx(fallbackKey, 0, 0.72);
+      this.playScheduledSfx(fallbackKey, beatSec, 0.78);
+      this.playScheduledSfx(fallbackKey, beatSec * 2, 0.90);
     }
   }
 

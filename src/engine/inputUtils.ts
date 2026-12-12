@@ -16,10 +16,30 @@ export const YOUR_MIX_ULTRA_NINES_STR = '9'.repeat(YOUR_MIX_ULTRA_NINES_DIGITS);
 export const YOUR_MIX_777_DIGITS = 777;
 export const YOUR_MIX_QUINTILLION_STR = '959230691832896683980'.repeat(37); // exact 777 digits
 export const YOUR_MIX_QUINTILLION_BPM_DISPLAY = '164,522,827,350';
+export const YOUR_MIX_5252_DIGITS = 5252;
+export const YOUR_MIX_5252_STR = '5252'.repeat(1313); // exact 5,252 digits — strictly 5 and 2 only (4 * 1313 = 5252)
+export const YOUR_MIX_5252_BPM_DISPLAY = '3,290,456,547,000'; // exact 20x faster BPM than 777-digit tier
 export const YOUR_MIX_STANDARD_ENGINE_LANES = 128;
 export const YOUR_MIX_MAX_ENGINE_LANES = 512;
 export const YOUR_MIX_TARGET_NOTES = 700_000_000_000_000;
 export const YOUR_MIX_QUINTILLION_TARGET_NOTES = 2_100_000_000_000_000;
+export const YOUR_MIX_5252_TARGET_NOTES = 6_300_000_000_000_000;
+// Arbitrary-precision total note counts (60..120 digits) so the full-size FNF combo number literally stretches through both edges of the screen
+export const YOUR_MIX_TARGET_NOTES_BIG_STR = '70' + '0'.repeat(58); // 60 digits
+export const YOUR_MIX_ULTRA_NINES_TARGET_NOTES_BIG_STR = '99' + '0'.repeat(68); // 70 digits
+export const YOUR_MIX_QUINTILLION_TARGET_NOTES_BIG_STR = '21' + '0'.repeat(88); // 90 digits
+export const YOUR_MIX_5252_TARGET_NOTES_BIG_STR = '63' + '0'.repeat(118); // 120 digits
+
+export function formatBigDigitsWithCommas(rawDigits: string): string {
+  const clean = rawDigits.replace(/^0+(?=\d)/, '');
+  return clean.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+export function formatCompactBigNotes(rawDigits: string): string {
+  const withCommas = formatBigDigitsWithCommas(rawDigits);
+  if (rawDigits.length <= 21) return withCommas;
+  return `${withCommas.slice(0, 19)}... (${rawDigits.length} digits)`;
+}
 
 export function clampKeyCount(raw: unknown): KeyCount {
   const n = Number(raw);
@@ -50,93 +70,161 @@ export interface YourMixKeySpec {
   engineLanes: KeyCount;
   isUltraNines: boolean;
   isQuintillion: boolean;
+  isHyper5252: boolean;
   notesTarget: number;
+  notesTargetBigStr: string;
+  notesCompactStr: string;
 }
 
 export function resolveYourMixKeySpec(raw: unknown): YourMixKeySpec {
+  const withBig = (
+    base: Omit<YourMixKeySpec, 'notesTargetBigStr' | 'notesCompactStr'>,
+    bigStr: string
+  ): YourMixKeySpec => ({
+    ...base,
+    notesTargetBigStr: bigStr,
+    notesCompactStr: formatCompactBigNotes(bigStr),
+  });
+
   if (typeof raw === 'string') {
-    if (/\(777\s*d(?:igits)?/i.test(raw)) {
-      return {
-        numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
-        rawDigitsStr: YOUR_MIX_QUINTILLION_STR,
-        formattedStr: `${YOUR_MIX_QUINTILLION_STR.slice(0, 21)}... (${YOUR_MIX_777_DIGITS} digits)`,
-        compactBadgeStr: `${YOUR_MIX_QUINTILLION_STR.slice(0, 15)}... (${YOUR_MIX_777_DIGITS}d · 3×N · 30×BPM)`,
-        engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
-        isUltraNines: false,
-        isQuintillion: true,
-        notesTarget: YOUR_MIX_QUINTILLION_TARGET_NOTES,
-      };
-    }
-    const clean = raw.replace(/[,\s_]/g, '');
-    if (/^\d+$/.test(clean) && clean.length >= 2) {
-      if (clean === YOUR_MIX_QUINTILLION_STR || clean.length >= YOUR_MIX_777_DIGITS) {
-        const capped = clean.slice(0, YOUR_MIX_777_DIGITS);
-        return {
+    if (/\(5,?252\s*d(?:igits)?/i.test(raw)) {
+      return withBig(
+        {
           numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
-          rawDigitsStr: capped,
-          formattedStr: `${capped.slice(0, 21)}... (${capped.length} digits)`,
-          compactBadgeStr: `${capped.slice(0, 15)}... (${capped.length}d · 3×N · 30×BPM)`,
+          rawDigitsStr: YOUR_MIX_5252_STR,
+          formattedStr: `${YOUR_MIX_5252_STR.slice(0, 21)}... (${YOUR_MIX_5252_DIGITS} digits)`,
+          compactBadgeStr: `${YOUR_MIX_5252_STR.slice(0, 12)}... (${YOUR_MIX_5252_DIGITS}d · 20×BPM · 180M)`,
+          engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
+          isUltraNines: false,
+          isQuintillion: false,
+          isHyper5252: true,
+          notesTarget: YOUR_MIX_5252_TARGET_NOTES,
+        },
+        YOUR_MIX_5252_TARGET_NOTES_BIG_STR
+      );
+    }
+    if (/\(777\s*d(?:igits)?/i.test(raw)) {
+      return withBig(
+        {
+          numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+          rawDigitsStr: YOUR_MIX_QUINTILLION_STR,
+          formattedStr: `${YOUR_MIX_QUINTILLION_STR.slice(0, 21)}... (${YOUR_MIX_777_DIGITS} digits)`,
+          compactBadgeStr: `${YOUR_MIX_QUINTILLION_STR.slice(0, 15)}... (${YOUR_MIX_777_DIGITS}d · 3×N · 30×BPM)`,
           engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
           isUltraNines: false,
           isQuintillion: true,
+          isHyper5252: false,
           notesTarget: YOUR_MIX_QUINTILLION_TARGET_NOTES,
-        };
+        },
+        YOUR_MIX_QUINTILLION_TARGET_NOTES_BIG_STR
+      );
+    }
+    const clean = raw.replace(/[,\s_]/g, '');
+    if (/^\d+$/.test(clean) && clean.length >= 2) {
+      if (clean === YOUR_MIX_5252_STR || clean.length >= YOUR_MIX_5252_DIGITS) {
+        const capped = clean.slice(0, YOUR_MIX_5252_DIGITS);
+        return withBig(
+          {
+            numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+            rawDigitsStr: capped,
+            formattedStr: `${capped.slice(0, 21)}... (${capped.length} digits)`,
+            compactBadgeStr: `${capped.slice(0, 12)}... (${capped.length}d · 20×BPM · 180M)`,
+            engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
+            isUltraNines: false,
+            isQuintillion: false,
+            isHyper5252: true,
+            notesTarget: YOUR_MIX_5252_TARGET_NOTES,
+          },
+          YOUR_MIX_5252_TARGET_NOTES_BIG_STR
+        );
+      }
+      if (clean === YOUR_MIX_QUINTILLION_STR || clean.length >= YOUR_MIX_777_DIGITS) {
+        return withBig(
+          {
+            numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+            rawDigitsStr: clean,
+            formattedStr: `${clean.slice(0, 21)}... (${clean.length} digits)`,
+            compactBadgeStr: `${clean.slice(0, 15)}... (${clean.length}d · 3×N · 30×BPM)`,
+            engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
+            isUltraNines: false,
+            isQuintillion: true,
+            isHyper5252: false,
+            notesTarget: YOUR_MIX_QUINTILLION_TARGET_NOTES,
+          },
+          YOUR_MIX_QUINTILLION_TARGET_NOTES_BIG_STR
+        );
       }
       if (clean === YOUR_MIX_ULTRA_NINES_STR || (clean.length >= YOUR_MIX_ULTRA_NINES_DIGITS && clean.length < YOUR_MIX_777_DIGITS)) {
         const isUltra = clean === YOUR_MIX_ULTRA_NINES_STR;
-        return {
-          numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
-          rawDigitsStr: clean,
-          formattedStr: clean,
-          compactBadgeStr: isUltra
-            ? `999999999999999999999999... (${YOUR_MIX_ULTRA_NINES_DIGITS}×9)`
-            : `${clean.slice(0, 18)}... (${clean.length}d)`,
-          engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
-          isUltraNines: isUltra,
-          isQuintillion: false,
-          notesTarget: YOUR_MIX_TARGET_NOTES,
-        };
+        return withBig(
+          {
+            numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+            rawDigitsStr: clean,
+            formattedStr: clean,
+            compactBadgeStr: isUltra
+              ? `999999999999999999999999... (${YOUR_MIX_ULTRA_NINES_DIGITS}×9)`
+              : `${clean.slice(0, 18)}... (${clean.length}d)`,
+            engineLanes: YOUR_MIX_MAX_ENGINE_LANES,
+            isUltraNines: isUltra,
+            isQuintillion: false,
+            isHyper5252: false,
+            notesTarget: YOUR_MIX_TARGET_NOTES,
+          },
+          YOUR_MIX_ULTRA_NINES_TARGET_NOTES_BIG_STR
+        );
       }
       const asNum = Number(clean);
       if (Number.isFinite(asNum) && asNum <= YOUR_MIX_MAX_DISPLAY_KEYS) {
         const clamped = Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.round(asNum));
         const fmt = clamped.toLocaleString('en-US');
-        return {
-          numericClamp: clamped,
-          rawDigitsStr: String(clamped),
-          formattedStr: fmt,
-          compactBadgeStr: fmt,
-          engineLanes: Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_STANDARD_ENGINE_LANES, clamped)),
-          isUltraNines: false,
-          isQuintillion: false,
-          notesTarget: YOUR_MIX_TARGET_NOTES,
-        };
+        return withBig(
+          {
+            numericClamp: clamped,
+            rawDigitsStr: String(clamped),
+            formattedStr: fmt,
+            compactBadgeStr: fmt,
+            engineLanes: Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_STANDARD_ENGINE_LANES, clamped)),
+            isUltraNines: false,
+            isQuintillion: false,
+            isHyper5252: false,
+            notesTarget: YOUR_MIX_TARGET_NOTES,
+          },
+          YOUR_MIX_TARGET_NOTES_BIG_STR
+        );
       }
       // Multi-digit integer > 10 digits (> 5,484,094,245): unlock 512 single-pixel laser lanes
-      return {
-        numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
-        rawDigitsStr: clean,
-        formattedStr: clean.length <= 24 ? clean.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : clean,
-        compactBadgeStr: clean.length > 24 ? `${clean.slice(0, 18)}... (${clean.length}d)` : clean.replace(/\B(?=(\d{3})+(?!\d))/g, ','),
-        engineLanes: clean.length > 10 ? YOUR_MIX_MAX_ENGINE_LANES : YOUR_MIX_STANDARD_ENGINE_LANES,
-        isUltraNines: false,
-        isQuintillion: false,
-        notesTarget: YOUR_MIX_TARGET_NOTES,
-      };
+      return withBig(
+        {
+          numericClamp: YOUR_MIX_MAX_DISPLAY_KEYS,
+          rawDigitsStr: clean,
+          formattedStr: clean.length <= 24 ? clean.replace(/\B(?=(\d{3})+(?!\d))/g, ',') : clean,
+          compactBadgeStr: clean.length > 24 ? `${clean.slice(0, 18)}... (${clean.length}d)` : clean.replace(/\B(?=(\d{3})+(?!\d))/g, ','),
+          engineLanes: clean.length > 10 ? YOUR_MIX_MAX_ENGINE_LANES : YOUR_MIX_STANDARD_ENGINE_LANES,
+          isUltraNines: false,
+          isQuintillion: false,
+          isHyper5252: false,
+          notesTarget: YOUR_MIX_TARGET_NOTES,
+        },
+        YOUR_MIX_ULTRA_NINES_TARGET_NOTES_BIG_STR
+      );
     }
   }
   const safe = clampYourMixDisplayKeys(raw);
   const fmt = safe.toLocaleString('en-US');
-  return {
-    numericClamp: safe,
-    rawDigitsStr: String(safe),
-    formattedStr: fmt,
-    compactBadgeStr: fmt,
-    engineLanes: Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_STANDARD_ENGINE_LANES, safe)),
-    isUltraNines: false,
-    isQuintillion: false,
-    notesTarget: YOUR_MIX_TARGET_NOTES,
-  };
+  return withBig(
+    {
+      numericClamp: safe,
+      rawDigitsStr: String(safe),
+      formattedStr: fmt,
+      compactBadgeStr: fmt,
+      engineLanes: Math.max(YOUR_MIX_MIN_DISPLAY_KEYS, Math.min(YOUR_MIX_STANDARD_ENGINE_LANES, safe)),
+      isUltraNines: false,
+      isQuintillion: false,
+      isHyper5252: false,
+      notesTarget: YOUR_MIX_TARGET_NOTES,
+    },
+    YOUR_MIX_TARGET_NOTES_BIG_STR
+  );
 }
 
 export function resolveYourMixEngineLanes(displayKeys: number | string): KeyCount {
@@ -161,6 +249,96 @@ export function computeYourMixScaledHits(
   const safeTotal = Math.max(1, totalPlayerNotes);
   if (rawHits >= safeTotal) return targetDisplayTotal;
   return Math.max(1, Math.round((rawHits / safeTotal) * targetDisplayTotal));
+}
+
+/**
+ * Exact arbitrary-precision BigInt scaling for SoniBuild36 Your Mix hit & combo counts
+ * (60–120 digits, with zero scientific notation or floating-point rounding drift).
+ */
+export function computeYourMixScaledHitsBig(
+  rawHits: number,
+  totalPlayerNotes: number,
+  targetDisplayBig: bigint
+): bigint {
+  if (rawHits <= 0 || targetDisplayBig <= 0n) return 0n;
+  const safeHits = BigInt(Math.floor(rawHits));
+  const safeTotal = BigInt(Math.max(1, Math.floor(totalPlayerNotes)));
+  if (safeHits >= safeTotal) return targetDisplayBig;
+  const scaled = (safeHits * targetDisplayBig) / safeTotal;
+  return scaled > 0n ? scaled : 1n;
+}
+
+export interface EyeJumpscarePose {
+  cx: number;
+  cy: number;
+  drawW: number;
+  drawH: number;
+  rotationRad: number;
+  isFullScream: boolean;
+  backdropAlpha: number;
+  redFlashAlpha: number;
+  pupilPulse: number;
+}
+
+/**
+ * Mirrors SoniBuild36's original 50 FPS `javiergrito_rebuilt` Sparrow frame rig (`frameX`, `frameY`,
+ * `width`, `height`, and exact held-keyframe atlas coordinates `(x, y)`) so the Your Mix eye sprite
+ * replays the exact same rise, squash-coil, lunge, violent scream jitter, and strobe timing.
+ */
+export function computeEyeJumpscarePose(
+  frame: { x: number; y: number; width: number; height: number; frameX?: number; frameY?: number; frameWidth?: number; frameHeight?: number },
+  frameIndex: number,
+  totalFrames: number,
+  canvasW = 1280,
+  canvasH = 720
+): EyeJumpscarePose {
+  const fw = Math.max(1, frame.frameWidth || canvasW);
+  const fh = Math.max(1, frame.frameHeight || canvasH);
+  const scaleX = canvasW / fw;
+  const scaleY = canvasH / fh;
+  const rawX = -(frame.frameX || 0) * scaleX;
+  const rawY = -(frame.frameY || 0) * scaleY;
+  const rawW = frame.width * scaleX;
+  const rawH = frame.height * scaleY;
+  const isFullScream = frame.width >= fw - 2 && frame.height >= fh - 2;
+
+  // Hash solely off the atlas source tile (x, y) so duplicate held frames (e.g. Screamer0024..0027) freeze cleanly and snap together
+  const tileSeed = Math.imul((frame.x + 17) | 0, 0x9e3779b1) ^ Math.imul((frame.y + 31) | 0, 0x85ebca6b);
+  const h1 = (((tileSeed >>> 0) & 0xff) / 255) * 2 - 1;
+  const h2 = ((((tileSeed >>> 8) >>> 0) & 0xff) / 255) * 2 - 1;
+  const h3 = ((((tileSeed >>> 16) >>> 0) & 0xff) / 255) * 2 - 1;
+
+  if (!isFullScream) {
+    const progress = Math.max(0, Math.min(1, frameIndex / Math.max(1, Math.min(15, totalFrames))));
+    // Preserve Javier's exact trimmed bounding box position & squash-and-stretch lunge from the bottom edge
+    return {
+      cx: rawX + rawW * 0.5,
+      cy: rawY + rawH * 0.5,
+      drawW: rawW * 1.06,
+      drawH: rawH * 1.08,
+      rotationRad: h3 * 0.08 * progress,
+      isFullScream: false,
+      backdropAlpha: progress * 0.55,
+      redFlashAlpha: progress > 0.7 ? (progress - 0.7) * 0.9 : 0,
+      pupilPulse: 1 + progress * 0.25,
+    };
+  }
+
+  const screamSpan = Math.max(1, totalFrames - 15);
+  const screamT = Math.max(0, Math.min(1, (frameIndex - 15) / screamSpan));
+  const intensity = 1 - screamT * 0.18;
+  const zoom = 1.18 + Math.abs(h1) * 0.24;
+  return {
+    cx: canvasW * 0.5 + h1 * 76 * intensity,
+    cy: canvasH * 0.5 + h2 * 52 * intensity,
+    drawW: canvasW * zoom * (1 + h3 * 0.09),
+    drawH: canvasH * zoom * (1 - h3 * 0.08),
+    rotationRad: h3 * 0.14 * intensity,
+    isFullScream: true,
+    backdropAlpha: 0.92,
+    redFlashAlpha: ((tileSeed >>> 24) & 1) === 0 ? 0.36 * intensity : 0.14 * intensity,
+    pupilPulse: 1.25 + Math.abs(h2) * 0.35,
+  };
 }
 
 /**
@@ -1073,9 +1251,10 @@ export function generateSoniYourMixNotes(
   sourceNotesOrDuration: ChartNote[] | number,
   maybeDurationMs?: number,
   rawKeyCount: KeyCount = YOUR_MIX_MAX_ENGINE_LANES,
-  options?: { isQuintillion?: boolean }
+  options?: { isQuintillion?: boolean; isHyper5252?: boolean }
 ): ChartNote[] {
-  const isQuintillion = Boolean(options?.isQuintillion);
+  const isHyper5252 = Boolean(options?.isHyper5252);
+  const isQuintillion = Boolean(options?.isQuintillion || isHyper5252);
   const sourceNotes = Array.isArray(sourceNotesOrDuration) ? sourceNotesOrDuration : [];
   const rawDur = Array.isArray(sourceNotesOrDuration)
     ? (maybeDurationMs ?? 185000)
@@ -1121,8 +1300,8 @@ export function generateSoniYourMixNotes(
 
     const prefix = isPlayer ? 'ym-p' : 'ym-o';
     const isSinglePixelUltra = kc > YOUR_MIX_STANDARD_ENGINE_LANES;
-    // 777-digit mode has a genuine 3.0x total side budget vs 512-lane ultra mode (46,500 vs 15,500)
-    const sideBudget = isQuintillion ? 46500 : isSinglePixelUltra ? 15500 : 8000;
+    // Massive full-song note budgets distributed evenly across 0% -> 100% of every vocal phrase (no early cutoff)
+    const sideBudget = isHyper5252 ? 90000 : isQuintillion ? 62000 : isSinglePixelUltra ? 24000 : 8000;
 
     // Pre-plan every anchor's singing span and stream ticks so budget covers 0% -> 100% of the song with ZERO early cutoff
     const plans = anchors.map((cur, aIdx) => {
@@ -1136,22 +1315,28 @@ export function generateSoniYourMixNotes(
           ? nextT - 12
           : Math.min(cur.timeMs + 80, nextT - 14);
       const spanEnd = Math.max(cur.timeMs, phraseEnd);
-      const stepMs = isQuintillion
-        ? (hasSustain ? 10 : gapToNext <= 150 ? 12 : 14)
-        : isSinglePixelUltra
-          ? (hasSustain ? 18 : gapToNext <= 150 ? 20 : 24)
-          : (hasSustain ? 26 : gapToNext <= 150 ? 28 : 30);
+      const stepMs = isHyper5252
+        ? (hasSustain ? 6 : gapToNext <= 150 ? 8 : 10)
+        : isQuintillion
+          ? (hasSustain ? 8 : gapToNext <= 150 ? 10 : 12)
+          : isSinglePixelUltra
+            ? (hasSustain ? 14 : gapToNext <= 150 ? 16 : 20)
+            : (hasSustain ? 26 : gapToNext <= 150 ? 28 : 30);
       const rawTicks = spanEnd > cur.timeMs ? Math.max(1, Math.floor((spanEnd - cur.timeMs) / stepMs)) : 0;
-      const desiredOnset = isQuintillion
-        ? Math.min(kc, 18 + cur.chordWeight * 4 + (hasSustain ? 6 : 0))
-        : isSinglePixelUltra
-          ? Math.min(kc, 10 + cur.chordWeight * 3 + (hasSustain ? 4 : 0))
-          : Math.min(kc, Math.max(2, Math.min(4, cur.chordWeight + (hasSustain ? 2 : 1))));
-      const desiredPair = isQuintillion
-        ? (hasSustain ? 9 : 6)
-        : isSinglePixelUltra
-          ? (hasSustain ? 5 : 3)
-          : (hasSustain && kc >= 8 ? 2 : 1);
+      const desiredOnset = isHyper5252
+        ? Math.min(kc, 52 + cur.chordWeight * 10 + (hasSustain ? 18 : 0))
+        : isQuintillion
+          ? Math.min(kc, 34 + cur.chordWeight * 7 + (hasSustain ? 12 : 0))
+          : isSinglePixelUltra
+            ? Math.min(kc, 18 + cur.chordWeight * 4 + (hasSustain ? 6 : 0))
+            : Math.min(kc, Math.max(2, Math.min(4, cur.chordWeight + (hasSustain ? 2 : 1))));
+      const desiredPair = isHyper5252
+        ? (hasSustain ? 22 : 15)
+        : isQuintillion
+          ? (hasSustain ? 15 : 10)
+          : isSinglePixelUltra
+            ? (hasSustain ? 8 : 5)
+            : (hasSustain && kc >= 8 ? 2 : 1);
       return { cur, aIdx, spanEnd, stepMs, hasSustain, rawTicks, desiredOnset, desiredPair };
     });
 
@@ -1302,11 +1487,13 @@ export function generateSoniYourMixNotes(
 
   // Insert non-overlapping hazard/special mechanics distributed across the FULL song (80x boost in 777-digit mode!)
   const playerNormals = notes.filter((n) => n.isPlayer);
-  const mechCap = isQuintillion ? 3600 : 480;
+  const mechCap = isHyper5252 ? 5400 : isQuintillion ? 3600 : 480;
   const mechStride = Math.max(1, Math.floor(playerNormals.length / Math.max(1, mechCap)));
-  const mechPool = isQuintillion
+  const mechPool = isHyper5252
     ? ['hurt', 'Warp Note', 'orange_bone', 'blue_bone', 'parry', 'ink']
-    : ['hurt'];
+    : isQuintillion
+      ? ['hurt', 'Warp Note', 'orange_bone', 'blue_bone', 'parry', 'ink']
+      : ['hurt'];
   let mineCount = 0;
   for (let i = 0; i < playerNormals.length && mineCount < mechCap; i += mechStride) {
     const ref = playerNormals[i];

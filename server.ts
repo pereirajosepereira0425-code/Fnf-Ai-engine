@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import express from 'express';
 import fs from 'fs';
 import http from 'http';
@@ -15,6 +16,12 @@ import {
   type WsClientMessage,
   type WsServerMessage,
 } from './src/engine/multiplayerTypes';
+import {
+  findPreRecordedVaultItem,
+  isOwnerVaultUser,
+  PRE_RECORDED_VAULT_ITEMS,
+  type PreRecordedVaultStatusItem,
+} from './src/engine/ownerVaultCatalog';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +30,111 @@ const PORT = Number(process.env.PORT || 3000);
 const GITHUB_RAW_BASE = 'https://raw.githubusercontent.com/FunkinCrew/funkin.assets/main';
 const LOCAL_FNF_DIR = path.join(__dirname, 'public', 'fnf');
 const CACHE_FNF_DIR = path.join(__dirname, '.fnf-cache');
+const PRIVATE_VAULT_DIR = path.resolve(__dirname, 'private-vault');
+const FIREBASE_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let firebaseProjectId = '';
+try {
+  const cfgRaw = fs.readFileSync(path.join(__dirname, 'firebase-applet-config.json'), 'utf8');
+  const cfg = JSON.parse(cfgRaw) as { projectId?: string };
+  firebaseProjectId = typeof cfg.projectId === 'string' ? cfg.projectId.trim() : '';
+} catch {
+  firebaseProjectId = '';
+}
+
+let cachedCerts: { certs: Record<string, string>; expiresAtMs: number } | null = null;
+
+async function getFirebasePublicCerts(): Promise<Record<string, string>> {
+  const now = Date.now();
+  if (cachedCerts && now < cachedCerts.expiresAtMs) {
+    return cachedCerts.certs;
+  }
+  const resp = await fetch(FIREBASE_CERTS_URL);
+  if (!resp.ok) {
+    throw new Error(`Unable to fetch Firebase signing certs (${resp.status})`);
+  }
+  const certs = (await resp.json()) as Record<string, string>;
+  const cc = resp.headers.get('cache-control') || '';
+  const maxAgeMatch = cc.match(/max-age=(\d+)/i);
+  const ttlSec = maxAgeMatch ? Math.max(60, Math.min(86400, Number(maxAgeMatch[1]))) : 3600;
+  cachedCerts = { certs, expiresAtMs: now + ttlSec * 1000 };
+  return certs;
+}
+
+function decodeBase64UrlJson<T>(segment: string): T | null {
+  try {
+    const json = Buffer.from(segment, 'base64url').toString('utf8');
+    return JSON.parse(json) as T;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyOwnerFirebaseBearer(
+  authHeader: string | undefined
+): Promise<{ ok: true; email: string } | { ok: false; status: 401 | 403; error: string }> {
+  if (!firebaseProjectId) {
+    return { ok: false, status: 403, error: 'Owner vault authentication is not configured.' };
+  }
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    return { ok: false, status: 401, error: 'Missing Authorization Bearer token.' };
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return { ok: false, status: 401, error: 'Malformed authentication token.' };
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(headerB64);
+  const payload = decodeBase64UrlJson<{
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    email?: string;
+    email_verified?: boolean;
+  }>(payloadB64);
+  if (!header || !payload || header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    return { ok: false, status: 401, error: 'Unsupported token header.' };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIssuer = `https://securetoken.google.com/${firebaseProjectId}`;
+  if (
+    payload.aud !== firebaseProjectId ||
+    payload.iss !== expectedIssuer ||
+    typeof payload.sub !== 'string' ||
+    payload.sub.length === 0 ||
+    typeof payload.exp !== 'number' ||
+    payload.exp <= nowSec ||
+    typeof payload.iat !== 'number' ||
+    payload.iat > nowSec + 300
+  ) {
+    return { ok: false, status: 401, error: 'Expired or invalid token claims.' };
+  }
+  let certs: Record<string, string>;
+  try {
+    certs = await getFirebasePublicCerts();
+  } catch {
+    return { ok: false, status: 401, error: 'Failed to validate signing certificate.' };
+  }
+  const certPem = certs[header.kid];
+  if (!certPem) {
+    return { ok: false, status: 401, error: 'Unknown signing key.' };
+  }
+  const verifier = crypto.createVerify('RSA-SHA256');
+  verifier.update(`${headerB64}.${payloadB64}`);
+  verifier.end();
+  const sigBuf = Buffer.from(sigB64, 'base64url');
+  if (!verifier.verify(certPem, sigBuf)) {
+    return { ok: false, status: 401, error: 'Invalid token signature.' };
+  }
+  if (!payload.email_verified || !isOwnerVaultUser(payload.email)) {
+    return { ok: false, status: 403, error: 'Forbidden: private vault is restricted to the owner account.' };
+  }
+  return { ok: true, email: payload.email! };
+}
 
 const CONTENT_TYPES: Record<string, string> = {
   '.png': 'image/png',
@@ -219,6 +331,103 @@ async function startServer() {
       console.error('GitHub mod proxy error:', err);
       res.status(500).json({ error: 'Failed to load GitHub mod asset' });
     }
+  });
+
+  // Strictly owner-only pre-recorded MP4 vault (files stored outside public/ & dist/)
+  app.get('/api/owner-vault/list', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Vary', 'Authorization');
+    const authResult = await verifyOwnerFirebaseBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+    const items: PreRecordedVaultStatusItem[] = PRE_RECORDED_VAULT_ITEMS.map((item) => {
+      const resolved = path.resolve(PRIVATE_VAULT_DIR, item.filename);
+      let sizeBytes = 0;
+      let available = false;
+      if (resolved.startsWith(PRIVATE_VAULT_DIR + path.sep) && fs.existsSync(resolved)) {
+        const st = fs.statSync(resolved);
+        if (st.isFile() && st.size > 0) {
+          sizeBytes = st.size;
+          available = true;
+        }
+      }
+      return {
+        ...item,
+        sizeBytes,
+        durationSec: Math.max(0, Number((item.endSec - item.startSec).toFixed(2))),
+        available,
+      };
+    });
+    res.json({ items });
+  });
+
+  app.get('/api/owner-vault/download/:id', async (req, res) => {
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.setHeader('Vary', 'Authorization');
+    const authResult = await verifyOwnerFirebaseBearer(req.headers.authorization);
+    if (!authResult.ok) {
+      res.status(authResult.status).json({ error: authResult.error });
+      return;
+    }
+    const item = findPreRecordedVaultItem(String(req.params.id || ''));
+    if (!item) {
+      res.status(404).json({ error: 'Recording not found.' });
+      return;
+    }
+    const resolved = path.resolve(PRIVATE_VAULT_DIR, item.filename);
+    if (!resolved.startsWith(PRIVATE_VAULT_DIR + path.sep) || !fs.existsSync(resolved)) {
+      res.status(404).json({ error: 'Pre-recorded MP4 not available.' });
+      return;
+    }
+    const stat = fs.statSync(resolved);
+    const totalSize = stat.size;
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (req.query.download === '1') {
+      res.setHeader('Content-Disposition', `attachment; filename="${item.filename}"`);
+    }
+    const range = req.headers.range;
+    if (typeof range === 'string' && range.startsWith('bytes=')) {
+      const [startRaw, endRaw] = range.slice('bytes='.length).split('-');
+      const start = startRaw ? Number.parseInt(startRaw, 10) : 0;
+      const end = endRaw ? Number.parseInt(endRaw, 10) : totalSize - 1;
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end >= totalSize || start > end) {
+        res.status(416).setHeader('Content-Range', `bytes */${totalSize}`).end();
+        return;
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${totalSize}`);
+      res.setHeader('Content-Length', String(end - start + 1));
+      fs.createReadStream(resolved, { start, end }).pipe(res);
+      return;
+    }
+    res.setHeader('Content-Length', String(totalSize));
+    fs.createReadStream(resolved).pipe(res);
+  });
+
+  // Block any direct or Vite /@fs access to private-vault or internal cache outside authenticated API routes
+  app.use((req, res, next) => {
+    let decoded = req.path;
+    try {
+      decoded = decodeURIComponent(req.path);
+    } catch {
+      res.status(400).json({ error: 'Malformed path' });
+      return;
+    }
+    const lower = decoded.replace(/\\/g, '/').toLowerCase();
+    if (
+      lower.startsWith('/private-vault') ||
+      lower.includes('/private-vault/') ||
+      lower.startsWith('/.fnf-cache') ||
+      lower.includes('/.fnf-cache/')
+    ) {
+      res.status(403).json({ error: 'Forbidden' });
+      return;
+    }
+    next();
   });
 
   if (process.env.NODE_ENV === 'production') {

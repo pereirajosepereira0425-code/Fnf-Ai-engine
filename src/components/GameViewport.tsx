@@ -291,10 +291,29 @@ export function GameViewport({
                 </div>
                 <div
                   data-testid="your-mix-sick-hud"
-                  className="font-mono-num text-[11px] font-extrabold text-[#38bdf8] hud-stroke-sm"
+                  className="font-mono-num text-[11px] font-extrabold text-[#38bdf8] hud-stroke-sm whitespace-nowrap overflow-visible pointer-events-none"
                 >
-                  🔥 SICK: {stats.sick.toLocaleString('en-US')}
+                  🔥 SICK: {stats.sickStr ?? stats.sick.toLocaleString('en-US')}
                 </div>
+                {stats.yourMixActiveMechanic && (
+                  <div
+                    data-testid="your-mix-mechanic-hud"
+                    className="inline-flex items-center gap-1.5 rounded-md bg-[#120616]/85 border px-2 py-0.5 text-[10px] font-extrabold font-mono-num w-fit max-w-[360px] sm:max-w-[540px]"
+                    style={{
+                      borderColor: stats.yourMixActiveMechanic.color,
+                      color: stats.yourMixActiveMechanic.color,
+                    }}
+                  >
+                    <span>{stats.yourMixActiveMechanic.emoji}</span>
+                    <span className="truncate">
+                      #{stats.yourMixActiveMechanic.id}/{stats.yourMixActiveMechanic.total}{' '}
+                      {stats.yourMixActiveMechanic.name}
+                    </span>
+                    <span className="text-slate-300 font-semibold truncate hidden sm:inline">
+                      · {stats.yourMixActiveMechanic.mod} ({stats.yourMixActiveMechanic.platform})
+                    </span>
+                  </div>
+                )}
               </div>
             )}
             {stats.beatBattleStats && (
@@ -346,7 +365,7 @@ export function GameViewport({
                   onToggleRecord();
                 }}
                 aria-label={isRecording ? 'Stop Gameplay Recording' : 'Start Gameplay Recording'}
-                title={isRecording ? 'Stop Recording & Save (.mp4)' : 'Record Song / Full Week (.mp4)'}
+                title={isRecording ? 'Stop Recording & Save (Max 12K 240fps .mp4)' : 'Record Song / Full Week (Auto up to 12K 240fps .mp4)'}
                 className={`h-11 md:h-9 px-2.5 sm:px-3 rounded-lg border flex items-center gap-1.5 text-xs font-extrabold transition-colors cursor-pointer ${
                   isRecording
                     ? 'bg-[#dc2626] border-[#fca5a5] text-white shadow-[0_0_16px_rgba(220,38,38,0.65)]'
@@ -430,12 +449,12 @@ export function GameViewport({
         {judgementCounter && (
           <div
             data-testid="judgement-counter"
-            className="hidden sm:flex flex-col gap-0.5 self-start my-auto font-mono-num text-[11px] font-bold hud-stroke-sm"
+            className="hidden sm:flex flex-col gap-0.5 self-start my-auto font-mono-num text-[11px] font-bold hud-stroke-sm whitespace-nowrap overflow-visible pointer-events-none"
           >
-            <span className="text-[#31b0d1]">SICK: {stats.sick.toLocaleString('en-US')}</span>
-            <span className="text-[#28d07d]">GOOD: {stats.good.toLocaleString('en-US')}</span>
-            <span className="text-[#f9cf51]">BAD: {stats.bad.toLocaleString('en-US')}</span>
-            <span className="text-orange-400">SHIT: {stats.shit.toLocaleString('en-US')}</span>
+            <span className="text-[#31b0d1]">SICK: {stats.sickStr ?? stats.sick.toLocaleString('en-US')}</span>
+            <span className="text-[#28d07d]">GOOD: {stats.goodStr ?? stats.good.toLocaleString('en-US')}</span>
+            <span className="text-[#f9cf51]">BAD: {stats.badStr ?? stats.bad.toLocaleString('en-US')}</span>
+            <span className="text-orange-400">SHIT: {stats.shitStr ?? stats.shit.toLocaleString('en-US')}</span>
             <span className="text-[#ff2a6d]">MISS: {stats.misses.toLocaleString('en-US')}</span>
           </div>
         )}

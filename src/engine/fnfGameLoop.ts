@@ -18,6 +18,7 @@ import {
 } from './assetLoader';
 import { RhythmAudioEngine } from './audioEngine';
 import { resetChartNoteStates } from './chartParser';
+import { FNF_MOD_MECHANICS_COUNT, pickModMechanicAtTime, type FnfModMechanic } from './fnfModMechanics';
 import {
   clampHealth,
   computeAccuracy,
@@ -32,13 +33,16 @@ import {
   buildMultiKeyDirections,
   canTriggerCupAttack,
   computeCameraFocusTarget,
+  computeEyeJumpscarePose,
   computeParallaxScreenCoord,
   computeRenderCooldownMs,
   computeSeamlessHallwayScroll,
   computeStrumlineScrollSpeed,
   computeYourMixScaledHits,
+  computeYourMixScaledHitsBig,
   evaluateSansBoneDodgeResult,
   expandNotesToKeyCount,
+  formatBigDigitsWithCommas,
   getContainedRect,
   getKeyLaneSpecs,
   getStrumlineMetrics,
@@ -59,7 +63,20 @@ import {
   YOUR_MIX_MAX_ENGINE_LANES,
   YOUR_MIX_STANDARD_ENGINE_LANES,
   YOUR_MIX_TARGET_NOTES,
+  YOUR_MIX_TARGET_NOTES_BIG_STR,
 } from './inputUtils';
+import {
+  buildVorexWarningSoundSchedule,
+  computeVorexFireballMotion,
+  resolveVorexFireballAssets,
+  VOREX_HOLD_END_PREFIXES,
+  VOREX_HOLD_PIECE_PREFIXES,
+  VOREX_NOTE_PREFIXES,
+  VOREX_SPLASH_PREFIXES,
+  VOREX_STRUM_CONFIRM_PREFIXES,
+  VOREX_STRUM_PRESS_PREFIXES,
+  VOREX_STRUM_STATIC_PREFIXES,
+} from './vorexHelpers';
 import { getFramesByPrefix } from './sparrowParser';
 import {
   applyOutcomeToOpponentStats,
@@ -195,6 +212,7 @@ interface PopupSlot {
   active: boolean;
   rating: JudgementRating;
   combo: number;
+  comboStr?: string;
   x: number;
   y: number;
   vy: number;
@@ -340,6 +358,7 @@ export class FnfGameLoop {
   private vorexFallOffset = 0;
   private vorexStance: 'normal' | 'jump' | 'duck' = 'normal';
   private vorexStanceMs = 0;
+  private vorexBfJumpY = 0;
   private vorexDamageMs = 0;
   private vorexScreamMs = 0;
   private vorexJumpHeld = false;
@@ -376,8 +395,13 @@ export class FnfGameLoop {
   private yourMixHitCounter = 0;
   private yourMixTotalPlayerNotes = 0;
   private yourMixTargetDisplayNotes = YOUR_MIX_TARGET_NOTES;
+  private yourMixTargetDisplayBig: bigint = BigInt(YOUR_MIX_TARGET_NOTES_BIG_STR);
   private yourMixStaticRailCanvas: HTMLCanvasElement | null = null;
   private yourMixRailSig = '';
+  private yourMixOverflowCanvas: HTMLCanvasElement | null = null;
+  private yourMixOverflowSig = '';
+  private yourMixPlayerFlood = 0;
+  private yourMixOppFlood = 0;
   private yourMixRawHits = { sick: 0, good: 0, bad: 0, shit: 0 };
   private skillProfile: PlayerSkillProfile = { ...DEFAULT_SKILL_PROFILE, recentHistory: [] };
 
@@ -451,6 +475,7 @@ export class FnfGameLoop {
   private songStarted = false;
   private songTimeMs = 0;
   private songDurationMs = 60000;
+  private deterministicCapture = false;
   private lastBeat = -999;
   private lastStep = -999;
   private processedEventIdx = 0;
@@ -507,6 +532,7 @@ export class FnfGameLoop {
     active: false,
     rating: 'sick',
     combo: 0,
+    comboStr: undefined,
     x: 0,
     y: 0,
     vy: 0,
@@ -815,13 +841,24 @@ export class FnfGameLoop {
       ]).catch(() => {});
     }
 
-    if (chart.songId === 'sonibuild36' || chart.stageId === 'fakehill') {
+    if (chart.songId === 'sonibuild36' || chart.stageId === 'fakehill' || chart.stageId === 'glitchill' || chart.yourMixMode) {
       this.audio.preloadSfx('soniscrimer', '/mods/sonibuild36/sounds/scrimer.ogg').catch(() => {});
     }
 
     if (chart.stageId === 'vorex' || chart.songId === 'oblivion') {
       Promise.all([
         this.audio.preloadSfx('vorexHurt', '/mods/oblivion/sounds/Hurt.ogg'),
+        this.audio.preloadSfx('vorexBap1', '/mods/oblivion/sounds/bap.ogg'),
+        this.audio.preloadSfx('vorexBap2', '/mods/oblivion/sounds/bap2.ogg'),
+        this.audio.preloadSfx('vorexBap3', '/mods/oblivion/sounds/bap3.ogg'),
+        this.audio.preloadSfx('fireAttack1', '/mods/oblivion/sounds/FireAttack1.ogg'),
+        this.audio.preloadSfx('fireBallCloseIn', '/mods/oblivion/sounds/fireBallCloseIn.ogg'),
+        this.audio.preloadSfx('fireBallThrow', '/mods/oblivion/sounds/fireBallThrow.ogg'),
+        this.audio.preloadSfx('vorexJump', '/mods/oblivion/sounds/jump.ogg'),
+        this.audio.preloadSfx('vorexJumpLand', '/mods/oblivion/sounds/jumpLand.ogg'),
+        this.audio.preloadSfx('vorexCrouch', '/mods/oblivion/sounds/crouch.ogg'),
+        this.audio.preloadSfx('vorexMetronome', '/mods/oblivion/sounds/Metronome_Tick.ogg'),
+        this.audio.preloadSfx('vorexSnap', '/mods/oblivion/sounds/SilexFingerSnap.ogg'),
         this.audio.preloadSfx('powerWaveCharge', '/mods/oblivion/sounds/powerWaveCharge.ogg'),
         this.audio.preloadSfx('powerWaveHit', '/mods/oblivion/sounds/powerWaveHit.ogg'),
         this.audio.preloadSfx('vorexPhase2', '/mods/oblivion/sounds/vorexPhase2.ogg'),
@@ -1092,7 +1129,9 @@ export class FnfGameLoop {
         const vocalSamples = bfBuf.getChannelData(0);
         const targetKeys = resolveActiveKeyCountForChart(chart, this.settings.keyCount);
         const isQuint = Boolean(
-          chart.displayBpm === '164,522,827,350' ||
+          chart.isHyper5252 ||
+            chart.displayBpm === '3,290,456,547,000' ||
+            chart.displayBpm === '164,522,827,350' ||
             (chart.displayKeysCount && chart.displayKeysCount.length >= 700)
         );
         this.chart = {
@@ -1222,6 +1261,7 @@ export class FnfGameLoop {
     this.vorexFallOffset = 0;
     this.vorexStance = 'normal';
     this.vorexStanceMs = 0;
+    this.vorexBfJumpY = 0;
     this.vorexDamageMs = 0;
     this.vorexScreamMs = 0;
     this.vorexJumpHeld = false;
@@ -1245,10 +1285,16 @@ export class FnfGameLoop {
     this.yourMixTotalPlayerNotes = this.notes.filter(
       (n) => n.isPlayer && !this.isMineKind(n.kind) && n.kind !== 'non_scoreable'
     ).length;
-    this.yourMixTargetDisplayNotes = this.chart?.yourMixMode
-      ? resolveYourMixKeySpec(this.chart.displayKeysCount || this.chart.yourMixKeyCount || YOUR_MIX_MAX_DISPLAY_KEYS).notesTarget
-      : YOUR_MIX_TARGET_NOTES;
+    const activeYourMixSpec = this.chart?.yourMixMode
+      ? resolveYourMixKeySpec(this.chart.displayKeysCount || this.chart.yourMixKeyCount || YOUR_MIX_MAX_DISPLAY_KEYS)
+      : null;
+    this.yourMixTargetDisplayNotes = activeYourMixSpec ? activeYourMixSpec.notesTarget : YOUR_MIX_TARGET_NOTES;
+    this.yourMixTargetDisplayBig = BigInt(
+      activeYourMixSpec ? activeYourMixSpec.notesTargetBigStr : YOUR_MIX_TARGET_NOTES_BIG_STR
+    );
     this.yourMixRawHits = { sick: 0, good: 0, bad: 0, shit: 0 };
+    this.yourMixPlayerFlood = 0;
+    this.yourMixOppFlood = 0;
     this.nmHallwayLoopIdx = 0;
     this.nmDarkMode = false;
     this.nmStairsMode = false;
@@ -1292,6 +1338,11 @@ export class FnfGameLoop {
       good: 0,
       bad: 0,
       shit: 0,
+      sickStr: this.chart?.yourMixMode ? '0' : undefined,
+      goodStr: this.chart?.yourMixMode ? '0' : undefined,
+      badStr: this.chart?.yourMixMode ? '0' : undefined,
+      shitStr: this.chart?.yourMixMode ? '0' : undefined,
+      comboStr: this.chart?.yourMixMode ? '0' : undefined,
       accuracy: 100,
       rank: 'S+',
       victory: false,
@@ -1332,7 +1383,22 @@ export class FnfGameLoop {
             bpm: this.chart.displayBpm || '5,484,094,245',
             speed: this.chart.displayScrollSpeed || '999999999999999999...',
             notes: this.chart.displayNotesCount || '700,000,000,000,000',
+            isHyper5252: Boolean(this.chart.isHyper5252),
           }
+        : undefined,
+      yourMixActiveMechanic: this.chart?.isHyper5252
+        ? (() => {
+            const m = pickModMechanicAtTime(0);
+            return {
+              id: m.id,
+              total: FNF_MOD_MECHANICS_COUNT,
+              name: m.name,
+              mod: m.mod,
+              platform: m.platform,
+              emoji: m.emoji,
+              color: m.color,
+            };
+          })()
         : undefined,
     };
     if (this.settings.matchPlayerSkill && !bbCfg) {
@@ -1390,6 +1456,50 @@ export class FnfGameLoop {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
+    this.deterministicCapture = false;
+  }
+
+  /**
+   * Freezes the asynchronous rAF timer and steps the exact live game engine deterministically
+   * from songTimeMs = 0 strictly up to the last frame before the victory screen triggers.
+   */
+  startDeterministicCapture(): { durationMs: number; width: number; height: number } {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.deterministicCapture = true;
+    this.settings = { ...this.settings, botplay: true, audioOffsetMs: 0, playbackRate: 1 };
+    this.audio.stopMenuMusic();
+    this.audio.stopSong();
+    this.resetRunState(true);
+    this.audio.stopSong();
+    this.countdownActive = false;
+    this.songStarted = true;
+    this.songTimeMs = 0;
+    this.setState('playing');
+    this.render();
+    return {
+      durationMs: this.songDurationMs,
+      width: this.canvas.width,
+      height: this.canvas.height,
+    };
+  }
+
+  stepDeterministicFrame(nextSongMs: number, dtSec: number): { done: boolean; songTimeMs: number } {
+    if (!this.deterministicCapture || !this.chart || this.gameState !== 'playing') {
+      return { done: true, songTimeMs: this.songTimeMs };
+    }
+    if (nextSongMs >= this.songDurationMs) {
+      return { done: true, songTimeMs: this.songTimeMs };
+    }
+    this.songTimeMs = Math.max(0, nextSongMs);
+    this.update(dtSec);
+    if (this.gameState !== 'playing') {
+      return { done: true, songTimeMs: this.songTimeMs };
+    }
+    this.render();
+    return { done: false, songTimeMs: this.songTimeMs };
   }
 
   private setState(next: GameState): void {
@@ -1518,7 +1628,7 @@ export class FnfGameLoop {
         this.songTimeMs = 0;
         this.audio.playSong(0);
       }
-    } else if (this.songStarted) {
+    } else if (this.songStarted && !this.deterministicCapture) {
       if (this.audio.hasPlaybackStarted()) {
         this.songTimeMs = this.audio.getCurrentTimeMs();
       } else {
@@ -1537,6 +1647,28 @@ export class FnfGameLoop {
     if (this.songStarted && cond.curStep > this.lastStep) {
       this.lastStep = cond.curStep;
       this.onStepHit(cond.curStep);
+    }
+
+    // 2b. Cycle the 180-mod FNF mechanics roster in 5,252-digit Your Mix mode
+    if (this.chart?.isHyper5252) {
+      const m = pickModMechanicAtTime(Math.max(0, effectiveTimeMs), 950);
+      if (!this.stats.yourMixActiveMechanic || this.stats.yourMixActiveMechanic.id !== m.id) {
+        this.stats.yourMixActiveMechanic = {
+          id: m.id,
+          total: FNF_MOD_MECHANICS_COUNT,
+          name: m.name,
+          mod: m.mod,
+          platform: m.platform,
+          emoji: m.emoji,
+          color: m.color,
+        };
+        if (m.effect === 'quake') {
+          this.screenShakeTrauma = Math.max(this.screenShakeTrauma, 0.22);
+        } else if (m.effect === 'healPulse') {
+          this.stats.health = clampHealth(this.stats.health + 0.02);
+        }
+        this.emitStatsThrottled();
+      }
     }
 
     // 3. Process Chart Events (FocusCamera, ZoomCamera, SetCameraBop, PlayAnimation, ScreenShake, sserafim*, etc.)
@@ -1814,7 +1946,8 @@ export class FnfGameLoop {
     }
     if (this.soniJumpscareMs >= 0) {
       this.soniJumpscareMs += dtMs;
-      const screamFrames = this.stage?.extraAtlases?.get('javiergrito')?.frames.length || 39;
+      const jAtlas = this.stage?.extraAtlases?.get('javiergrito');
+      const screamFrames = jAtlas ? Math.max(1, getFramesByPrefix(jAtlas.frames, 'Screamer').length) : 39;
       if (this.soniJumpscareMs >= (screamFrames / 50) * 1000) {
         this.soniJumpscareMs = -1;
       }
@@ -1968,7 +2101,9 @@ export class FnfGameLoop {
         this.vorexAttack.elapsedMs += dtMs;
         if (!this.vorexAttack.hitEvaluated && this.vorexAttack.elapsedMs >= this.vorexAttack.impactMs) {
           this.vorexAttack.hitEvaluated = true;
-          this.audio.playSfx('powerWaveHit', 0.78);
+          if (this.vorexAttack.source === 'hand') {
+            this.audio.playSfx('powerWaveHit', 0.78);
+          }
           const dodged = this.vorexStance === this.vorexAttack.kind;
           if (dodged) {
             this.stats.score += 300;
@@ -2044,15 +2179,20 @@ export class FnfGameLoop {
         if (this.vorexStanceMs > 0) {
           this.vorexStanceMs = Math.max(0, this.vorexStanceMs - dtMs);
         }
+        const stanceFlipDurMs = this.vorexStance === 'jump' ? 860 : 300;
         if (this.bfChar.holdTimerMs <= 0 && this.bfChar.specialAnimUntilMs <= 0 && this.vorexDamageMs <= 0) {
           const idleStanceAnim = this.vorexStance === 'jump' ? 'jumpidle' : 'duckidle';
-          if (this.bfChar.animName === this.vorexStance && this.bfChar.animElapsedMs >= 210) {
+          if (this.bfChar.animName === this.vorexStance && this.bfChar.animElapsedMs >= stanceFlipDurMs) {
             this.playCharacterAnim(this.bfChar, idleStanceAnim);
           }
         }
         if (!held && this.vorexStanceMs <= 0) {
-          const exitAnim = this.vorexStance === 'jump' ? 'land' : 'duckback';
+          const prevStance = this.vorexStance;
+          const exitAnim = prevStance === 'jump' ? 'land' : 'duckback';
           this.vorexStance = 'normal';
+          if (prevStance === 'jump') {
+            this.audio.playSfx('vorexJumpLand', 0.65);
+          }
           if (this.bfChar.loaded?.config.animations.some((a) => a.name === exitAnim)) {
             this.triggerCharacterAnim(this.bfChar, exitAnim, 240);
             this.bfChar.specialAnimUntilMs = 240;
@@ -2060,6 +2200,13 @@ export class FnfGameLoop {
             this.playCharacterAnim(this.bfChar, 'idle');
           }
         }
+      }
+
+      const targetJumpY = this.vorexStance === 'jump' ? -172 : 0;
+      const jumpRate = targetJumpY < this.vorexBfJumpY ? 22 : 17;
+      this.vorexBfJumpY += (targetJumpY - this.vorexBfJumpY) * (1 - Math.exp(-dt * jumpRate));
+      if (Math.abs(targetJumpY - this.vorexBfJumpY) < 0.5) {
+        this.vorexBfJumpY = targetJumpY;
       }
 
       this.stats.vorexHazardActive = Boolean(this.vorexAttack?.active && !this.vorexAttack.hitEvaluated);
@@ -2684,8 +2831,12 @@ export class FnfGameLoop {
     }
 
     if (!held) return;
+    const prevStance = this.vorexStance;
     this.vorexStance = action;
     this.vorexStanceMs = 950;
+    if (prevStance !== action) {
+      this.audio.playSfx(action === 'jump' ? 'vorexJump' : 'vorexCrouch', 0.72);
+    }
     const animName =
       action === 'jump'
         ? this.bfChar.loaded?.config.animations.some((a) => a.name === 'jump')
@@ -2985,9 +3136,10 @@ export class FnfGameLoop {
       const vObj = (value && typeof value === 'object' ? value : {}) as { value1?: string };
       const kind: 'jump' | 'duck' = String(vObj.value1 || '').toLowerCase() === 'duck' ? 'duck' : 'jump';
       const beatMs = (60 / Math.max(60, this.chart?.bpm || 190)) * 1000;
-      // Play iconic 3-beat rising "ting... ting... TING!" metallic warning synced to 190 BPM
-      this.audio.playVorexWarningChimes(beatMs);
-      this.audio.playSfx('powerWaveCharge', 0.34);
+      const cues = buildVorexWarningSoundSchedule('flare', beatMs, this.audio.getPlaybackRate());
+      for (const cue of cues) {
+        this.audio.playScheduledSfx(cue.key, cue.delaySec, cue.volumeScale);
+      }
       const impactMs = Math.round(beatMs * 3);
       const totalMs = Math.round(beatMs * 3.9);
       this.triggerCharacterAnim(this.oppChar, 'flare', Math.round(beatMs * 2.5));
@@ -3006,8 +3158,10 @@ export class FnfGameLoop {
       const vObj = (value && typeof value === 'object' ? value : {}) as { value1?: string };
       const kind: 'jump' | 'duck' = String(vObj.value1 || '').toLowerCase() === 'duck' ? 'duck' : 'jump';
       const beatMs = (60 / Math.max(60, this.chart?.bpm || 190)) * 1000;
-      this.audio.playVorexWarningChimes(beatMs);
-      this.audio.playSfx('powerWaveCharge', 0.34);
+      const cues = buildVorexWarningSoundSchedule('hand', beatMs, this.audio.getPlaybackRate());
+      for (const cue of cues) {
+        this.audio.playScheduledSfx(cue.key, cue.delaySec, cue.volumeScale);
+      }
       const impactMs = Math.round(beatMs * 3);
       const totalMs = Math.round(beatMs * 3.95);
       this.triggerCharacterAnim(this.oppChar, kind === 'jump' ? 'attack1' : 'attack2', impactMs);
@@ -3076,6 +3230,7 @@ export class FnfGameLoop {
         }
       } else if (tier === 2) {
         this.vorexBroken = true;
+        this.audio.playSfx('vorexSnap', 0.85);
       } else if (tier === 3) {
         this.vorexPhase = 3;
         this.vorexBroken = false;
@@ -3300,6 +3455,23 @@ export class FnfGameLoop {
       this.stats.bad = Math.round((this.yourMixRawHits.bad / Math.max(1, rawTotal)) * scaledTotal);
       this.stats.shit = Math.round((this.yourMixRawHits.shit / Math.max(1, rawTotal)) * scaledTotal);
       this.stats.sick = Math.max(0, scaledTotal - this.stats.good - this.stats.bad - this.stats.shit);
+
+      // Exact arbitrary-precision BigInt split (60..120 digits) so combo sprites and side HUD stay 100% digit-exact
+      const scaledBig = computeYourMixScaledHitsBig(
+        rawTotal,
+        this.yourMixTotalPlayerNotes,
+        this.yourMixTargetDisplayBig
+      );
+      const rawTotalBig = BigInt(Math.max(1, rawTotal));
+      const goodBig = (BigInt(this.yourMixRawHits.good) * scaledBig) / rawTotalBig;
+      const badBig = (BigInt(this.yourMixRawHits.bad) * scaledBig) / rawTotalBig;
+      const shitBig = (BigInt(this.yourMixRawHits.shit) * scaledBig) / rawTotalBig;
+      const sickBig = scaledBig - goodBig - badBig - shitBig;
+      this.stats.goodStr = formatBigDigitsWithCommas(goodBig.toString());
+      this.stats.badStr = formatBigDigitsWithCommas(badBig.toString());
+      this.stats.shitStr = formatBigDigitsWithCommas(shitBig.toString());
+      this.stats.sickStr = formatBigDigitsWithCommas((sickBig > 0n ? sickBig : 0n).toString());
+      this.stats.comboStr = scaledBig.toString();
     } else {
       if (outcome.rating === 'sick') this.stats.sick++;
       else if (outcome.rating === 'good') this.stats.good++;
@@ -3422,7 +3594,7 @@ export class FnfGameLoop {
       Boolean(this.chart?.yourMixMode) &&
       this.yourMixHitCounter % 12 !== 1;
     if (!shouldThrottlePopup) {
-      this.spawnPopup(outcome.rating, comboForPopup);
+      this.spawnPopup(outcome.rating, comboForPopup, this.chart?.yourMixMode ? this.stats.comboStr : undefined);
     }
 
     if (this.beatBattleConfig?.enabled) {
@@ -3537,16 +3709,33 @@ export class FnfGameLoop {
     slot.isWarp = isWarp;
   }
 
-  private spawnPopup(rating: JudgementRating, combo: number): void {
+  private spawnPopup(rating: JudgementRating, combo: number, comboStr?: string): void {
+    // On Your Mix ultra-wide combo popups, keep at most the newest 2 active popups so edge-to-edge digits stay crisp
+    if (comboStr && comboStr.length > 24) {
+      let activeCount = 0;
+      for (const p of this.popupPool) {
+        if (p.active) activeCount++;
+      }
+      if (activeCount >= 2) {
+        let oldest: PopupSlot | null = null;
+        for (const p of this.popupPool) {
+          if (p.active && (!oldest || p.elapsedMs > oldest.elapsedMs)) oldest = p;
+        }
+        if (oldest) oldest.active = false;
+      }
+    }
     const slot = this.popupPool[this.popupCursor];
     this.popupCursor = (this.popupCursor + 1) % this.popupPool.length;
     slot.active = true;
     slot.rating = rating;
     slot.combo = combo;
-    slot.x = VIRTUAL_WIDTH * 0.5 - 60 + (Math.random() - 0.5) * 24;
+    slot.comboStr = comboStr;
+    slot.x = comboStr && comboStr.length > 24
+      ? VIRTUAL_WIDTH * 0.5
+      : VIRTUAL_WIDTH * 0.5 - 60 + (Math.random() - 0.5) * 24;
     slot.y = VIRTUAL_HEIGHT * 0.44;
     slot.vy = -210 - Math.random() * 40;
-    slot.vx = (Math.random() - 0.5) * 30;
+    slot.vx = comboStr && comboStr.length > 24 ? 0 : (Math.random() - 0.5) * 30;
     slot.elapsedMs = 0;
   }
 
@@ -4404,6 +4593,7 @@ export class FnfGameLoop {
         // Giant Vorex Left & Right Hands + Sweeping Up-and-Down Vor Hand Hazard
         const leftHand = atlases?.get('vorexLeftHand');
         const rightHand = atlases?.get('vorexRightHand');
+        const handGlowPink = imgs?.get('glowPink');
         if (leftHand || rightHand) {
           queue.push({
             zIndex: 275,
@@ -4419,22 +4609,28 @@ export class FnfGameLoop {
                   const sweep = isAtk ? Math.max(0, Math.min(1, (prog - 0.55) / 0.45)) : 0;
                   const hx = isAtk
                     ? prog < 0.55
-                      ? 210 + Math.sin(prog * 14) * 16
-                      : 210 + Math.sin(sweep * Math.PI) * 560
+                      ? 220 + Math.sin(prog * 14) * 16
+                      : 220 + Math.sin(sweep * Math.PI) * 520
                     : 250;
+                  const targetY = attackingHand?.kind === 'duck' ? 470 : 575;
                   const hy = isAtk
-                    ? attackingHand!.kind === 'duck'
-                      ? (prog < 0.55 ? 255 + Math.sin(prog * 22) * 38 : 300 + Math.sin(sweep * Math.PI) * 125)
-                      : (prog < 0.55 ? 610 + Math.cos(prog * 22) * 38 : 635 - Math.sin(sweep * Math.PI) * 115)
-                    : 465 + Math.sin(this.songTimeMs * 0.0038) * 42;
+                    ? (prog < 0.55 ? targetY - 25 + Math.sin(prog * 22) * 18 : targetY)
+                    : 465 + Math.sin(this.songTimeMs * 0.0038) * 34;
+                  if (isAtk && handGlowPink) {
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'screen';
+                    ctx.globalAlpha = prog < 0.55 ? 0.35 + prog * 0.4 : 0.72;
+                    ctx.drawImage(handGlowPink, hx - 140, hy - 140, 280, 280);
+                    ctx.restore();
+                  }
                   if (isAtk && prog < 0.65) {
                     ctx.save();
-                    ctx.strokeStyle = 'rgba(232, 28, 255, 0.52)';
+                    ctx.strokeStyle = 'rgba(232, 28, 255, 0.58)';
                     ctx.lineWidth = 4;
                     ctx.setLineDash([12, 10]);
                     ctx.beginPath();
-                    ctx.moveTo(220, attackingHand!.kind === 'duck' ? 355 : 620);
-                    ctx.lineTo(1080, attackingHand!.kind === 'duck' ? 355 : 620);
+                    ctx.moveTo(220, targetY);
+                    ctx.lineTo(1060, targetY);
                     ctx.stroke();
                     ctx.restore();
                   }
@@ -4451,22 +4647,28 @@ export class FnfGameLoop {
                   const sweep = isAtk ? Math.max(0, Math.min(1, (prog - 0.55) / 0.45)) : 0;
                   const hx = isAtk
                     ? prog < 0.55
-                      ? 1070 + Math.sin(prog * 14) * 16
-                      : 1070 - Math.sin(sweep * Math.PI) * 560
+                      ? 1060 + Math.sin(prog * 14) * 16
+                      : 1060 - Math.sin(sweep * Math.PI) * 520
                     : 1030;
+                  const targetY = attackingHand?.kind === 'duck' ? 470 : 575;
                   const hy = isAtk
-                    ? attackingHand!.kind === 'duck'
-                      ? (prog < 0.55 ? 255 + Math.cos(prog * 22) * 38 : 300 + Math.sin(sweep * Math.PI) * 125)
-                      : (prog < 0.55 ? 610 + Math.sin(prog * 22) * 38 : 635 - Math.sin(sweep * Math.PI) * 115)
-                    : 465 + Math.cos(this.songTimeMs * 0.0038) * 42;
+                    ? (prog < 0.55 ? targetY - 25 + Math.cos(prog * 22) * 18 : targetY)
+                    : 465 + Math.cos(this.songTimeMs * 0.0038) * 34;
+                  if (isAtk && handGlowPink) {
+                    ctx.save();
+                    ctx.globalCompositeOperation = 'screen';
+                    ctx.globalAlpha = prog < 0.55 ? 0.35 + prog * 0.4 : 0.72;
+                    ctx.drawImage(handGlowPink, hx - 140, hy - 140, 280, 280);
+                    ctx.restore();
+                  }
                   if (isAtk && prog < 0.65) {
                     ctx.save();
-                    ctx.strokeStyle = 'rgba(232, 28, 255, 0.52)';
+                    ctx.strokeStyle = 'rgba(232, 28, 255, 0.58)';
                     ctx.lineWidth = 4;
                     ctx.setLineDash([12, 10]);
                     ctx.beginPath();
-                    ctx.moveTo(1060, attackingHand!.kind === 'duck' ? 355 : 620);
-                    ctx.lineTo(220, attackingHand!.kind === 'duck' ? 355 : 620);
+                    ctx.moveTo(1060, targetY);
+                    ctx.lineTo(220, targetY);
                     ctx.stroke();
                     ctx.restore();
                   }
@@ -4524,45 +4726,52 @@ export class FnfGameLoop {
         }
       }
 
-      // Sweeping Light Burst + Up-and-Down NightmareFlare Projectile during Phase 1 Flare Attack
-      const flareAtlas = atlases?.get('nightmareFlare');
+      // Authentic Phase 1 Fireball Projectiles using real `Energy_flares` (Flare Yellow / Flare Pink) + `Flares` orbs + `GlowYellow`/`GlowPink` + `Light`
+      const energyFlaresAtlas = atlases?.get('energyFlares');
+      const vorexFlaresAtlas = atlases?.get('vorexFlares');
       const lightBurstImg = imgs?.get('lightImg');
       if (this.vorexAttack?.source === 'flare' && this.vorexAttack.active) {
         queue.push({
           zIndex: 820,
           draw: () => {
             const atk = this.vorexAttack!;
-            const windupMs = Math.round(atk.impactMs * 0.7);
-            const inWindup = atk.elapsedMs < windupMs;
-            const windupProg = Math.max(0, Math.min(1, atk.elapsedMs / Math.max(1, windupMs)));
-            const sweepProg = Math.max(0, Math.min(1, (atk.elapsedMs - windupMs) / Math.max(1, atk.totalMs - windupMs)));
-            // Distinct high (DUCK) vs low (JUMP) vertical corridor + dramatic up-and-down wave motion
-            const targetBaseY = atk.kind === 'duck' ? 375 : 640;
-            const fx = inWindup ? 310 + Math.sin(windupProg * Math.PI * 2) * 18 : 310 + sweepProg * 1020;
-            const waveY =
-              targetBaseY +
-              (inWindup
-                ? Math.sin(windupProg * Math.PI * 6) * 56
-                : Math.sin(sweepProg * Math.PI * 3.5) * 92 - (atk.kind === 'jump' ? Math.sin(sweepProg * Math.PI) * 34 : 0));
-            const fy = waveY;
+            const assetSpec = resolveVorexFireballAssets(atk.kind);
+            const motion = computeVorexFireballMotion(atk.kind, atk.elapsedMs, atk.impactMs, atk.totalMs);
+            const fx = motion.x;
+            const fy = motion.y;
+            const glowImg = imgs?.get(assetSpec.glowKey);
 
-            // Horizontal danger guide ray across BF's high/low body line during "ting ting TING!" telegraph
+            // Crisp jump-lane / duck-lane telegraph rail across BF's high/low hit height during "bap... bap2... bap3!"
             ctx.save();
-            const guideAlpha = inWindup ? 0.25 + 0.35 * windupProg : Math.max(0, 0.55 * (1 - sweepProg));
+            const guideAlpha = motion.inWindup
+              ? 0.34 + 0.42 * motion.windupProg
+              : Math.max(0, 0.58 * (1 - motion.sweepProg));
             ctx.globalCompositeOperation = 'screen';
-            ctx.strokeStyle = atk.kind === 'duck' ? `rgba(232, 28, 255, ${guideAlpha})` : `rgba(251, 191, 36, ${guideAlpha})`;
-            ctx.lineWidth = inWindup ? 3 + windupProg * 6 : 16 * (1 - sweepProg * 0.5);
-            ctx.setLineDash(inWindup ? [18, 12] : []);
+            ctx.strokeStyle = `rgba(${assetSpec.guideRgb}, ${guideAlpha})`;
+            ctx.lineWidth = motion.inWindup ? 3 + motion.windupProg * 5 : 10 * (1 - motion.sweepProg * 0.5);
+            ctx.setLineDash(motion.inWindup ? [18, 12] : []);
             ctx.beginPath();
-            ctx.moveTo(280, targetBaseY);
-            ctx.lineTo(1260, fy);
+            ctx.moveTo(485, assetSpec.laneY);
+            ctx.lineTo(1260, assetSpec.laneY);
             ctx.stroke();
             ctx.restore();
 
-            // Starburst telegraph light (rendered with 'screen' blend so black matting is invisible)
+            // Real GlowYellow.png / GlowPink.png backing aura
+            if (glowImg) {
+              const gSize = motion.inWindup ? 240 + motion.windupProg * 140 : 380;
+              ctx.save();
+              ctx.globalCompositeOperation = 'screen';
+              ctx.globalAlpha = motion.inWindup ? 0.5 + 0.42 * motion.windupProg : 0.88 * (1 - motion.sweepProg * 0.35);
+              ctx.drawImage(glowImg, fx - gSize * 0.5, fy - gSize * 0.5, gSize, gSize);
+              ctx.restore();
+            }
+
+            // Starburst telegraph Light.png flash during windup beats
             if (lightBurstImg) {
-              const burstAlpha = inWindup ? Math.min(0.96, 0.38 + windupProg * 0.58) : Math.max(0, 0.72 * (1 - sweepProg));
-              const burstSize = inWindup ? 200 + windupProg * 150 : 280;
+              const burstAlpha = motion.inWindup
+                ? Math.min(0.95, 0.35 + motion.windupProg * 0.6)
+                : Math.max(0, 0.65 * (1 - motion.sweepProg));
+              const burstSize = motion.inWindup ? 190 + motion.windupProg * 150 : 270;
               if (burstAlpha > 0.02) {
                 ctx.save();
                 ctx.globalCompositeOperation = 'screen';
@@ -4572,21 +4781,54 @@ export class FnfGameLoop {
               }
             }
 
-            if (flareAtlas) {
-              const fFrames = getFramesByPrefix(flareAtlas.frames, 'Nightmare flare copy 2 instance 1');
-              if (fFrames.length > 0) {
-                const fi = Math.floor((atk.elapsedMs / 32) % fFrames.length);
-                const sc = inWindup ? 0.48 + 0.38 * windupProg : 1.15;
+            // Real streaking comet fireball sprite from `Energy_flares` (`Flare Pink instance 1` / `Flare Yellow instance 1`)
+            if (motion.showStreak && energyFlaresAtlas) {
+              const eFrames = getFramesByPrefix(energyFlaresAtlas.frames, assetSpec.energyPrefix);
+              if (eFrames.length > 0) {
+                const fi = Math.floor((atk.elapsedMs / 28) % eFrames.length);
+                const fr = eFrames[fi];
+                const streakGrow = motion.inWindup ? 0.45 : 1;
+                const dw = fr.width * motion.energyScale * energyFlaresAtlas.sheetScale * streakGrow;
+                const dh = fr.height * motion.energyScale * energyFlaresAtlas.sheetScale;
                 ctx.save();
-                ctx.globalCompositeOperation = 'screen';
-                ctx.globalAlpha = inWindup ? 0.65 + 0.32 * windupProg : 0.98;
-                const aura = ctx.createRadialGradient(fx, fy, 10, fx, fy, inWindup ? 130 : 210);
-                aura.addColorStop(0, 'rgba(244, 114, 182, 0.8)');
-                aura.addColorStop(0.5, 'rgba(168, 85, 247, 0.38)');
-                aura.addColorStop(1, 'rgba(168, 85, 247, 0)');
-                ctx.fillStyle = aura;
-                ctx.fillRect(fx - 220, fy - 220, 440, 440);
-                drawSparrowFrame(ctx, flareAtlas.image, fFrames[fi], fx, fy, -sc, sc, 'center', flareAtlas.sheetScale);
+                ctx.globalAlpha = Math.max(0.35, 1 - motion.sweepProg * 0.2);
+                // Tail trails left while comet nose aligns cleanly with the orb core
+                ctx.drawImage(
+                  energyFlaresAtlas.image,
+                  fr.x,
+                  fr.y,
+                  fr.width,
+                  fr.height,
+                  fx - dw * 0.78,
+                  fy - dh * 0.5,
+                  dw,
+                  dh
+                );
+                ctx.restore();
+              }
+            }
+
+            // Swirling golden-orange / pink fire orb core from `Flares` (`FlareJump instance 1` / `FlareDuck instance 1`)
+            if (vorexFlaresAtlas) {
+              const orbFrames = getFramesByPrefix(vorexFlaresAtlas.frames, assetSpec.orbPrefix);
+              if (orbFrames.length > 0) {
+                const fi = Math.floor((atk.elapsedMs / 32) % orbFrames.length);
+                const fr = orbFrames[fi];
+                const dw = fr.width * motion.orbScale * vorexFlaresAtlas.sheetScale;
+                const dh = fr.height * motion.orbScale * vorexFlaresAtlas.sheetScale;
+                ctx.save();
+                ctx.globalAlpha = motion.inWindup ? 0.72 + 0.28 * motion.windupProg : 0.96;
+                ctx.drawImage(
+                  vorexFlaresAtlas.image,
+                  fr.x,
+                  fr.y,
+                  fr.width,
+                  fr.height,
+                  fx - dw * 0.5,
+                  fy - dh * 0.5,
+                  dw,
+                  dh
+                );
                 ctx.restore();
               }
             }
@@ -4706,14 +4948,14 @@ export class FnfGameLoop {
             : useBfRain && bfRainLoaded
               ? { ...this.bfChar, loaded: bfRainLoaded }
               : this.bfChar;
-      const vorexJumpOffset = this.stage.id === 'vorex' && this.vorexStance === 'jump' ? -162 : 0;
+      const vorexJumpOffset = this.stage.id === 'vorex' ? this.vorexBfJumpY : 0;
       const chaseBfPos: [number, number] =
         this.stage.id === 'vorex'
           ? this.vorexPhase === 2
             ? [640, 595 + vorexJumpOffset]
             : this.vorexPhase === 3
               ? [640, 470 + Math.cos(this.songTimeMs * 0.0055) * 14]
-              : [995, 775 + vorexJumpOffset]
+              : [950, 735 + vorexJumpOffset]
           : this.stage.id === 'bendyChase'
             ? [
                 chars.bf.position[0] - (1 - Math.min(1, this.visualHealth / 2)) * 90,
@@ -5328,12 +5570,23 @@ export class FnfGameLoop {
     const isSinglePixelYourMix = Boolean(
       this.chart?.yourMixMode && this.activeKeyCount > YOUR_MIX_STANDARD_ENGINE_LANES
     );
+    const isHyper5252 = Boolean(
+      isSinglePixelYourMix &&
+        (this.chart?.isHyper5252 ||
+          this.chart?.displayBpm === '3,290,456,547,000' ||
+          /\(5,?252\s*d(?:igits)?/i.test(this.chart?.displayKeysCount || ''))
+    );
     const isSubpixel777 = Boolean(
       isSinglePixelYourMix &&
+        !isHyper5252 &&
         (this.chart?.displayBpm === '164,522,827,350' ||
+          /\(777\s*d(?:igits)?/i.test(this.chart?.displayKeysCount || '') ||
           (this.chart?.displayKeysCount && this.chart.displayKeysCount.length >= 700))
     );
-    const pixelKeySize = isSubpixel777 ? 0.65 : 1;
+    const activeHyperMech: FnfModMechanic | null = isHyper5252
+      ? pickModMechanicAtTime(Math.max(0, effectiveTimeMs), 950)
+      : null;
+    const pixelKeySize = isHyper5252 ? 0.5 : isSubpixel777 ? 0.65 : 1;
     if (this.chart?.yourMixMode) {
       const hyperColors = ['#c24b99', '#00ffff', '#12fa05', '#f9393f', '#facc15', '#ff2a4d', '#a855f7'];
       const renderMicroKeyRail = (baseX: number, timers: number[], isPlayerRail: boolean) => {
@@ -5362,7 +5615,7 @@ export class FnfGameLoop {
         if (isSinglePixelYourMix) {
           // Pre-bake 512x true 1px / 0.65px subpixel receptor dots once -> 1 drawImage() per frame + subpixel active ticks (120 FPS!)
           if (!hasModchart && typeof document !== 'undefined') {
-            const sig = `${this.activeKeyCount}:${railW.toFixed(1)}:${metrics.spacing.toFixed(3)}:${isSubpixel777 ? '777' : '9s'}`;
+            const sig = `${this.activeKeyCount}:${railW.toFixed(1)}:${metrics.spacing.toFixed(3)}:${isHyper5252 ? '5252' : isSubpixel777 ? '777' : '9s'}`;
             if (!this.yourMixStaticRailCanvas || this.yourMixRailSig !== sig) {
               const rc = document.createElement('canvas');
               rc.width = Math.max(4, Math.ceil(railW));
@@ -5440,11 +5693,13 @@ export class FnfGameLoop {
         ctx.font = '800 10px ui-monospace, SFMono-Regular, Menlo, monospace';
         ctx.fillStyle = '#fca5a5';
         ctx.textAlign = 'center';
-        const keyBadge = isSubpixel777
-          ? `777-DIGIT KEYS (${this.activeKeyCount}× 0.65PX SUBPIXEL · 3×)`
-          : isSinglePixelYourMix
-            ? `999...9 KEYS (${this.activeKeyCount}× 1PX DOTS)`
-            : `${this.chart?.displayKeysCount || '5,484,094,245'} KEYS (${this.activeKeyCount} LANES)`;
+        const keyBadge = isHyper5252
+          ? `5,252-DIGIT KEYS (5 & 2s · ${this.activeKeyCount}× 0.5PX · 20×BPM · ${FNF_MOD_MECHANICS_COUNT}M · 120d NOTES)`
+          : isSubpixel777
+            ? `777-DIGIT KEYS (${this.activeKeyCount}× 0.65PX · 3× · 90d NOTES)`
+            : isSinglePixelYourMix
+              ? `999...9 KEYS (${this.activeKeyCount}× 1PX DOTS · 70d NOTES)`
+              : `${this.chart?.displayKeysCount || '5,484,094,245'} KEYS (${this.activeKeyCount} LANES · 60d NOTES)`;
         ctx.fillText(
           keyBadge,
           startX + railW * 0.5,
@@ -5460,6 +5715,7 @@ export class FnfGameLoop {
     }
 
     const isVorexSkin = this.stage?.id === 'vorex' && !isHyperYourMix;
+    const vorexNotesAtlas = isVorexSkin ? this.stage?.extraAtlases?.get('vorexNotes') : undefined;
 
     // 1. Draw Receptors (Opponent + Player) for 1K .. 20K (skipped on >20K Your Mix hyper-continuum)
     if (notesAtlas && !isHyperYourMix) {
@@ -5475,6 +5731,18 @@ export class FnfGameLoop {
           const y = receptorY + mod.dy;
           const timer = this.oppConfirmTimers[laneIdx];
 
+          if (isVorexSkin && vorexNotesAtlas && !isDiamond) {
+            const vPrefix = timer > 0 ? VOREX_STRUM_CONFIRM_PREFIXES[dir] : VOREX_STRUM_STATIC_PREFIXES[dir];
+            const vFrames = getFramesByPrefix(vorexNotesAtlas.frames, vPrefix);
+            const vFrame = vFrames[Math.min(vFrames.length - 1, Math.floor((160 - timer) / 35))] || vFrames[0];
+            if (vFrame) {
+              ctx.save();
+              ctx.globalAlpha = 0.88;
+              drawSparrowFrame(ctx, vorexNotesAtlas.image, vFrame, x, y, noteScale, noteScale, 'center', vorexNotesAtlas.sheetScale);
+              ctx.restore();
+              continue;
+            }
+          }
           if (isVorexSkin && !isDiamond) {
             this.drawVorexArrow(ctx, x, y, dir, noteScale, timer > 0 ? 'confirm' : 'receptor', 0.95);
             continue;
@@ -5528,6 +5796,23 @@ export class FnfGameLoop {
         const confirmTimer = this.playerConfirmTimers[laneIdx];
         const held = Boolean(this.heldDirs[laneIdx]);
 
+        if (isVorexSkin && vorexNotesAtlas && !isDiamond) {
+          const vPrefix =
+            confirmTimer > 0
+              ? VOREX_STRUM_CONFIRM_PREFIXES[dir]
+              : held
+                ? VOREX_STRUM_PRESS_PREFIXES[dir]
+                : VOREX_STRUM_STATIC_PREFIXES[dir];
+          const vFrames = getFramesByPrefix(vorexNotesAtlas.frames, vPrefix);
+          const vFrame =
+            confirmTimer > 0
+              ? vFrames[Math.min(vFrames.length - 1, Math.floor((160 - confirmTimer) / 35))] || vFrames[0]
+              : vFrames[0];
+          if (vFrame) {
+            drawSparrowFrame(ctx, vorexNotesAtlas.image, vFrame, x, y, noteScale, noteScale, 'center', vorexNotesAtlas.sheetScale);
+            continue;
+          }
+        }
         if (isVorexSkin && !isDiamond) {
           this.drawVorexArrow(
             ctx,
@@ -5593,7 +5878,13 @@ export class FnfGameLoop {
     const speedOverride = this.settings.scrollSpeedOverride;
     const rawPlayerSpeed = speedOverride > 0 ? speedOverride : this.playerScrollSpeed;
     const rawOppSpeed = speedOverride > 0 ? speedOverride : this.opponentScrollSpeed;
-    const yourMixFallbackSpeed = isSinglePixelYourMix ? 4.8 : 4.2;
+    const yourMixFallbackSpeed = isHyper5252
+      ? activeHyperMech?.effect === 'speedSurge'
+        ? 7.2
+        : 6.0
+      : isSinglePixelYourMix
+        ? 4.8
+        : 4.2;
     const playerSpeed =
       this.chart?.yourMixMode && speedOverride <= 0 && rawPlayerSpeed >= 500
         ? yourMixFallbackSpeed
@@ -5608,11 +5899,16 @@ export class FnfGameLoop {
       const nowPerf = performance.now();
       const largeSorted = this.notes.length > 2500;
       const startNoteIdx = largeSorted ? Math.max(0, this.firstActiveNoteIdx - 32) : 0;
-      const lookaheadMs = isSubpixel777 ? 560 : isSinglePixelYourMix ? 700 : 2400;
-      const hyperColors = ['#ff5cff', '#00ffff', '#39ff14', '#ff3b5c', '#fde047', '#ffffff', '#c084fc'];
-      const notePxSize = isSubpixel777 ? 0.85 : 1;
+      const lookaheadMs = isHyper5252 ? 460 : isSubpixel777 ? 560 : isSinglePixelYourMix ? 700 : 2400;
+      const hyperColors = isHyper5252
+        ? ['#ec4899', '#22d3ee', '#fde047', '#ff2a6d', '#a855f7', '#34d399', '#ffffff']
+        : ['#ff5cff', '#00ffff', '#39ff14', '#ff3b5c', '#fde047', '#ffffff', '#c084fc'];
+      const notePxSize = isHyper5252 ? 0.65 : isSubpixel777 ? 0.85 : 1;
       const notePxHalf = notePxSize * 0.5;
-      // Batch 1px / 0.75px Your Mix notes by color so we switch fillStyle at most 8 times per frame (locked 120 FPS!)
+      // Track active visible note counts per side to drive the screen-overflowing hyper-note tsunami strictly on live singing
+      let visiblePlayerNotes = 0;
+      let visibleOppNotes = 0;
+      // Batch 1px / subpixel Your Mix notes by color so we switch fillStyle at most 8 times per frame (locked 120 FPS!)
       const pxBuckets: number[][] | null = isSinglePixelYourMix
         ? Array.from({ length: hyperColors.length + 1 }, () => [])
         : null;
@@ -5622,6 +5918,8 @@ export class FnfGameLoop {
         if (note.sustainCompleted) continue;
         if (note.hit && note.sustainLengthMs <= 0) continue;
         if (this.settings.middlescroll && !note.isPlayer) continue;
+        if (note.isPlayer) visiblePlayerNotes++;
+        else visibleOppNotes++;
 
         const pxPerMs = 0.45 * (note.isPlayer ? playerSpeed : oppSpeed);
         if (pxPerMs >= 1000) continue;
@@ -5661,25 +5959,30 @@ export class FnfGameLoop {
         const ekColor = spec?.ekColorName || 'purple';
         const hue = spec?.hueRotateDeg || 0;
 
-        // Draw Sustain Tail
+        // Draw Sustain Tail (supports authentic Oblivion NOTE_assets holds)
         if (note.sustainLengthMs > 0) {
           const startY = note.holding ? baseReceptorY : headY;
           const spanPx = Math.abs(tailY - startY);
+          const useVorexNotes = isVorexSkin && Boolean(vorexNotesAtlas) && !useEkSkin && !isDiamond;
           const pieceSource =
-            useEkSkin && ekAtlas ? ekAtlas : notesAtlas;
+            useEkSkin && ekAtlas ? ekAtlas : useVorexNotes ? vorexNotesAtlas! : notesAtlas;
           const pieceFrames =
             useEkSkin && ekAtlas
               ? getFramesByPrefix(ekAtlas.frames, `${ekColor} hold piece`)
-              : getFramesByPrefix(notesAtlas.frames, HOLD_PIECE_PREFIXES[note.direction]);
+              : useVorexNotes
+                ? getFramesByPrefix(vorexNotesAtlas!.frames, VOREX_HOLD_PIECE_PREFIXES[note.direction])
+                : getFramesByPrefix(notesAtlas.frames, HOLD_PIECE_PREFIXES[note.direction]);
           const endFrames =
             useEkSkin && ekAtlas
               ? getFramesByPrefix(ekAtlas.frames, `${ekColor} hold end`)
-              : getFramesByPrefix(notesAtlas.frames, HOLD_END_PREFIXES[note.direction]);
+              : useVorexNotes
+                ? getFramesByPrefix(vorexNotesAtlas!.frames, VOREX_HOLD_END_PREFIXES[note.direction])
+                : getFramesByPrefix(notesAtlas.frames, HOLD_END_PREFIXES[note.direction]);
           if (pieceFrames[0] && spanPx > 6) {
             const pf = pieceFrames[0];
             const pieceW = pf.width * noteScale * pieceSource.sheetScale;
             const endH = endFrames[0] ? endFrames[0].height * noteScale * pieceSource.sheetScale : 28;
-            const bodyLen = Math.max(0, spanPx - endH * 0.5);
+            const bodyLen = Math.max(0, spanPx - endH * 0.5 + 3);
 
             ctx.save();
             ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 0.72 : 0.62;
@@ -5689,9 +5992,9 @@ export class FnfGameLoop {
               ctx.drawImage(
                 pieceSource.image,
                 pf.x,
-                pf.y,
+                pf.y + 1,
                 pf.width,
-                pf.height,
+                Math.max(1, pf.height - 2),
                 laneX - pieceW * 0.5,
                 drawTop,
                 pieceW,
@@ -5733,7 +6036,7 @@ export class FnfGameLoop {
           }
         }
 
-        // Draw Note Head (Your Mix red-tinted shaking random sprites, Randomizer override, EK, & Mechanics)
+        // Draw Note Head (Your Mix red-tinted shaking random sprites, Oblivion real NOTE_assets / WARPNOTE_assets, EK, & Mechanics)
         if (!note.hit) {
           ctx.save();
           ctx.globalAlpha = note.missed ? 0.35 : note.isPlayer ? 1 : 0.88;
@@ -5768,13 +6071,21 @@ export class FnfGameLoop {
           } else if ((note.kind || '').toLowerCase().includes('warp')) {
             const warpAtlas = this.stage?.extraAtlases?.get('warpNotes');
             const warpColors = ['purple', 'blue', 'green', 'red'];
-            const wf = warpAtlas
-              ? getFramesByPrefix(warpAtlas.frames, warpColors[note.direction] || 'purple')[0]
-              : undefined;
+            const wFrames = warpAtlas
+              ? getFramesByPrefix(warpAtlas.frames, warpColors[note.direction] || 'purple')
+              : [];
+            const wf = wFrames.length > 0 ? wFrames[Math.floor((effectiveTimeMs / 42) % wFrames.length)] : undefined;
             if (warpAtlas && wf) {
-              drawSparrowFrame(ctx, warpAtlas.image, wf, laneX, headY, noteScale, noteScale, 'center', warpAtlas.sheetScale);
+              const warpSc = noteScale * 0.72;
+              drawSparrowFrame(ctx, warpAtlas.image, wf, laneX, headY, warpSc, warpSc, 'center', warpAtlas.sheetScale);
             } else {
               this.drawVorexArrow(ctx, laneX, headY, note.direction, noteScale, 'warp', note.missed ? 0.35 : 1);
+            }
+          } else if (isVorexSkin && vorexNotesAtlas && !isDiamond) {
+            const vNoteFrames = getFramesByPrefix(vorexNotesAtlas.frames, VOREX_NOTE_PREFIXES[note.direction]);
+            const vnf = vNoteFrames[0];
+            if (vnf) {
+              drawSparrowFrame(ctx, vorexNotesAtlas.image, vnf, laneX, headY, noteScale, noteScale, 'center', vorexNotesAtlas.sheetScale);
             }
           } else if (isVorexSkin && !isDiamond) {
             this.drawVorexArrow(ctx, laneX, headY, note.direction, noteScale, 'note', note.missed ? 0.35 : note.isPlayer ? 1 : 0.9);
@@ -5861,6 +6172,75 @@ export class FnfGameLoop {
         }
       }
 
+      // Screen-overflowing pixel-note tsunami for SoniBuild36 Your Mix — literally bursts past left, right, top & bottom borders at 120 FPS!
+      if (this.chart?.yourMixMode && this.songStarted) {
+        const tier: '5252' | '777' | '9s' | 'std' = isHyper5252
+          ? '5252'
+          : isSubpixel777
+            ? '777'
+            : isSinglePixelYourMix
+              ? '9s'
+              : 'std';
+        const targetPlayerFlood = visiblePlayerNotes > 0 ? Math.min(1, 0.45 + visiblePlayerNotes / 60) : 0;
+        const targetOppFlood =
+          !this.settings.middlescroll && visibleOppNotes > 0 ? Math.min(1, 0.45 + visibleOppNotes / 60) : 0;
+        this.yourMixPlayerFlood += (targetPlayerFlood - this.yourMixPlayerFlood) * (targetPlayerFlood > this.yourMixPlayerFlood ? 0.35 : 0.14);
+        this.yourMixOppFlood += (targetOppFlood - this.yourMixOppFlood) * (targetOppFlood > this.yourMixOppFlood ? 0.35 : 0.14);
+
+        const overflowTile = this.getOrBuildYourMixOverflowTile(tier);
+        if (overflowTile && (this.yourMixPlayerFlood > 0.02 || this.yourMixOppFlood > 0.02)) {
+          const tileW = overflowTile.width;
+          const tileH = overflowTile.height;
+          const baseAlpha = tier === '5252' ? 0.86 : tier === '777' ? 0.78 : tier === '9s' ? 0.70 : 0.54;
+          const railSpan = Math.max(220, (this.activeKeyCount - 1) * metrics.spacing);
+          const railPadX = isSinglePixelYourMix ? 6 : isHyperYourMix ? 14 : 21;
+          const railW = railSpan + railPadX * 2;
+          const streamTopY = this.settings.downscroll ? 4 : Math.max(0, receptorY);
+          const streamH = this.settings.downscroll
+            ? Math.max(40, receptorY - 4)
+            : Math.max(40, VIRTUAL_HEIGHT - receptorY);
+
+          // Keep the crisp black-MIDI neon pixel-note waterfall strictly INSIDE each on-screen key rail!
+          const drawContainedRailStream = (baseX: number, flood: number, speedMult: number, seedOffset: number) => {
+            if (flood <= 0.02) return;
+            const clampedLeft = Math.max(6, Math.round(baseX - railPadX));
+            const clampedRight = Math.min(VIRTUAL_WIDTH - 6, Math.round(baseX - railPadX + railW));
+            const destW = clampedRight - clampedLeft;
+            if (destW <= 4) return;
+            const rawScroll = (effectiveTimeMs * 0.48 * speedMult * (tier === '5252' ? 1.55 : 1.18) + seedOffset) * -scrollSign;
+            const offY = Math.round(((rawScroll % tileH) + tileH) % tileH);
+            ctx.save();
+            ctx.imageSmoothingEnabled = false;
+            ctx.beginPath();
+            ctx.rect(clampedLeft, streamTopY, destW, streamH);
+            ctx.clip();
+            ctx.globalAlpha = Math.min(0.9, baseAlpha * flood);
+            const xShift = Math.round(seedOffset % tileW);
+            for (let tx = clampedLeft - xShift; tx < clampedLeft + destW; tx += tileW) {
+              ctx.drawImage(overflowTile, tx, offY - tileH);
+              ctx.drawImage(overflowTile, tx, offY);
+              ctx.drawImage(overflowTile, tx, offY + tileH);
+            }
+            ctx.restore();
+            // Subtle crisp rail border glow keeping the keys cleanly framed on screen
+            ctx.save();
+            ctx.globalAlpha = Math.min(0.85, 0.55 * flood);
+            ctx.fillStyle = tier === '5252' ? '#ff2a9d' : '#ff5cff';
+            ctx.fillRect(clampedLeft, receptorY - 2, destW, 4);
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(clampedLeft, receptorY - 0.75, destW, 1.5);
+            ctx.restore();
+          };
+
+          if (this.yourMixOppFlood > 0.02) {
+            drawContainedRailStream(this.getOpponentLaneCenterX(0), this.yourMixOppFlood, oppSpeed, 0);
+          }
+          if (this.yourMixPlayerFlood > 0.02) {
+            drawContainedRailStream(this.getPlayerLaneCenterX(0), this.yourMixPlayerFlood, playerSpeed, 241);
+          }
+        }
+      }
+
       if (pxBuckets) {
         for (let b = 0; b < hyperColors.length; b++) {
           const pts = pxBuckets[b];
@@ -5880,20 +6260,24 @@ export class FnfGameLoop {
       }
     }
 
-    // 3. Draw Note Splashes (supports WARPnoteSplashes on Oblivion stage)
+    // 3. Draw Note Splashes (uses authentic Oblivion `noteSplashes` + `WARPnoteSplashes`)
     const warpSplashAtlas = this.stage?.extraAtlases?.get('warpSplashes');
+    const vorexSplashAtlas = isVorexSkin ? this.stage?.extraAtlases?.get('vorexSplashes') : undefined;
     const warpSplashPrefixes = ['note splash purple ', 'note splash blue ', 'note splash green ', 'note splash red '];
-    if (this.assets.splashesAtlas || warpSplashAtlas) {
+    if (this.assets.splashesAtlas || warpSplashAtlas || vorexSplashAtlas) {
       const sa = this.assets.splashesAtlas;
-      const splashScale = noteScale * 1.2;
+      const splashScale = noteScale * 0.95;
       for (const s of this.splashPool) {
         if (!s.active) continue;
-        const useWarp = Boolean(warpSplashAtlas && (s.isWarp || isVorexSkin));
-        const activeAtlas = useWarp ? warpSplashAtlas! : sa;
+        const useWarp = Boolean(warpSplashAtlas && s.isWarp);
+        const useVorex = Boolean(isVorexSkin && vorexSplashAtlas && !s.isWarp);
+        const activeAtlas = useWarp ? warpSplashAtlas! : useVorex ? vorexSplashAtlas! : sa;
         if (!activeAtlas) continue;
         const frames = useWarp
           ? getFramesByPrefix(activeAtlas.frames, warpSplashPrefixes[s.dir] || warpSplashPrefixes[0])
-          : getFramesByPrefix(activeAtlas.frames, SPLASH_PREFIXES[s.dir]);
+          : useVorex
+            ? getFramesByPrefix(activeAtlas.frames, VOREX_SPLASH_PREFIXES[s.dir] || VOREX_SPLASH_PREFIXES[0])
+            : getFramesByPrefix(activeAtlas.frames, SPLASH_PREFIXES[s.dir]);
         if (frames.length === 0) continue;
         const idx = Math.min(frames.length - 1, Math.floor((s.elapsedMs / 280) * frames.length));
         ctx.save();
@@ -5924,22 +6308,32 @@ export class FnfGameLoop {
           const h = img.height * 0.62;
           ctx.drawImage(img, p.x - w * 0.5, p.y - h * 0.5, w, h);
         }
-        if (p.combo >= 3) {
-          const digits = String(p.combo).padStart(3, '0').split('');
-          const digitScale = digits.length > 6 ? Math.max(0.16, (0.44 * 6) / digits.length) : 0.44;
+        const hasBigCombo = Boolean(p.comboStr && p.comboStr !== '0');
+        if (hasBigCombo || p.combo >= 3) {
+          const digits = (hasBigCombo ? p.comboStr! : String(p.combo)).padStart(3, '0');
+          // Keep full punchy FNF sprite size on Your Mix so 60..120-digit combos literally shoot straight off BOTH screen edges!
+          const digitScale = hasBigCombo
+            ? 0.46
+            : digits.length > 6
+              ? Math.max(0.16, (0.44 * 6) / digits.length)
+              : 0.44;
           const kernPx = 3 * (digitScale / 0.44);
-          const totalW = digits.reduce((acc, ch) => {
-            const dImg = this.assets.numImgs[Number(ch)];
-            return acc + (dImg ? dImg.width * digitScale - kernPx : 22 * (digitScale / 0.44));
-          }, 0);
+          let totalW = 0;
+          for (let di = 0; di < digits.length; di++) {
+            const dImg = this.assets.numImgs[digits.charCodeAt(di) - 48];
+            totalW += dImg ? dImg.width * digitScale - kernPx : 22 * (digitScale / 0.44);
+          }
           let dx = p.x - totalW * 0.5;
           const dy = p.y + 52;
-          for (const ch of digits) {
-            const dImg = this.assets.numImgs[Number(ch)];
+          for (let di = 0; di < digits.length; di++) {
+            const dImg = this.assets.numImgs[digits.charCodeAt(di) - 48];
             if (dImg) {
               const dw = dImg.width * digitScale;
               const dh = dImg.height * digitScale;
-              ctx.drawImage(dImg, dx, dy, dw, dh);
+              // Horizontal viewport culling so even 120+ digit overflowing combos render effortlessly at 120 FPS
+              if (dx + dw >= -80 && dx <= VIRTUAL_WIDTH + 80) {
+                ctx.drawImage(dImg, dx, dy, dw, dh);
+              }
               dx += dw - kernPx;
             }
           }
@@ -5964,6 +6358,54 @@ export class FnfGameLoop {
         ctx.beginPath();
         ctx.arc(sx, sy, sr, 0, Math.PI * 2);
         ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 5b. Lightweight active 180-mod mechanic atmospheric accent (5,252-digit Your Mix tier)
+    if (activeHyperMech) {
+      const pulse = 0.5 + 0.5 * Math.sin(effectiveTimeMs * 0.014);
+      ctx.save();
+      if (activeHyperMech.effect === 'speedlines') {
+        ctx.strokeStyle = activeHyperMech.color;
+        ctx.globalAlpha = 0.22;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (let s = 0; s < 14; s++) {
+          const sx = ((s * 97 + Math.floor(effectiveTimeMs * 0.45)) % VIRTUAL_WIDTH);
+          ctx.moveTo(sx, 0);
+          ctx.lineTo(sx, VIRTUAL_HEIGHT);
+        }
+        ctx.stroke();
+      } else if (activeHyperMech.effect === 'chromatic') {
+        ctx.lineWidth = 4;
+        ctx.globalAlpha = 0.3 + pulse * 0.2;
+        ctx.strokeStyle = '#22d3ee';
+        ctx.strokeRect(4, 4, VIRTUAL_WIDTH - 8, VIRTUAL_HEIGHT - 8);
+        ctx.strokeStyle = '#ec4899';
+        ctx.strokeRect(10, 10, VIRTUAL_WIDTH - 20, VIRTUAL_HEIGHT - 20);
+      } else if (
+        activeHyperMech.effect === 'vignette' ||
+        activeHyperMech.effect === 'spotlight' ||
+        activeHyperMech.effect === 'heartbeat'
+      ) {
+        ctx.strokeStyle = activeHyperMech.color;
+        ctx.globalAlpha = 0.16 + pulse * 0.16;
+        ctx.lineWidth = 22;
+        ctx.strokeRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+      } else if (
+        activeHyperMech.effect === 'flashPulse' ||
+        activeHyperMech.effect === 'hueShift' ||
+        activeHyperMech.effect === 'invertTint'
+      ) {
+        ctx.fillStyle = activeHyperMech.color;
+        ctx.globalAlpha = 0.06 + pulse * 0.06;
+        ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+      } else {
+        ctx.strokeStyle = activeHyperMech.color;
+        ctx.globalAlpha = 0.28 + pulse * 0.2;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(2, 2, VIRTUAL_WIDTH - 4, VIRTUAL_HEIGHT - 4);
       }
       ctx.restore();
     }
@@ -6145,14 +6587,195 @@ export class FnfGameLoop {
         if (frames.length > 0) {
           const fi = Math.min(frames.length - 1, Math.floor((this.soniJumpscareMs / 1000) * 50));
           const fr = frames[fi];
+          const eyeImg = this.chart?.yourMixMode
+            ? this.oppChar?.loaded?.staticImage || this.stage.extraImages?.get('yourmixEye') || null
+            : null;
           ctx.save();
-          ctx.drawImage(jAtlas.image, fr.x, fr.y, fr.width, fr.height, 0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+          if (eyeImg && eyeImg.naturalWidth > 0) {
+            // Your Mix jumpscare: exact same 50 FPS Javier.exe Sparrow rig, timing & shake with the eye sprite swapped in
+            const pose = computeEyeJumpscarePose(fr, fi, frames.length, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            if (pose.backdropAlpha > 0.01) {
+              ctx.fillStyle = `rgba(6, 0, 2, ${pose.backdropAlpha.toFixed(3)})`;
+              ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            }
+            ctx.save();
+            ctx.translate(pose.cx, pose.cy);
+            ctx.rotate(pose.rotationRad);
+            // Subtle horror contrast/crimson aberration ghost during the full-screen scream frames
+            if (pose.isFullScream) {
+              ctx.save();
+              ctx.globalAlpha = 0.42;
+              ctx.translate(-14, 6);
+              ctx.drawImage(eyeImg, -pose.drawW * 0.52, -pose.drawH * 0.52, pose.drawW * 1.04, pose.drawH * 1.04);
+              ctx.restore();
+            }
+            ctx.drawImage(eyeImg, -pose.drawW * 0.5, -pose.drawH * 0.5, pose.drawW, pose.drawH);
+            ctx.restore();
+            if (pose.redFlashAlpha > 0.01) {
+              ctx.fillStyle = `rgba(220, 12, 34, ${pose.redFlashAlpha.toFixed(3)})`;
+              ctx.fillRect(0, 0, VIRTUAL_WIDTH, VIRTUAL_HEIGHT);
+            }
+          } else {
+            const fw = Math.max(1, fr.frameWidth || VIRTUAL_WIDTH);
+            const fh = Math.max(1, fr.frameHeight || VIRTUAL_HEIGHT);
+            const sx = VIRTUAL_WIDTH / fw;
+            const sy = VIRTUAL_HEIGHT / fh;
+            const dx = -(fr.frameX || 0) * sx;
+            const dy = -(fr.frameY || 0) * sy;
+            ctx.drawImage(jAtlas.image, fr.x, fr.y, fr.width, fr.height, dx, dy, fr.width * sx, fr.height * sy);
+          }
           ctx.restore();
         }
       }
     }
 
     ctx.restore();
+  }
+
+  private getOrBuildYourMixOverflowTile(tier: '5252' | '777' | '9s' | 'std'): HTMLCanvasElement | null {
+    if (typeof document === 'undefined') return null;
+    if (this.yourMixOverflowCanvas && this.yourMixOverflowSig === tier) {
+      return this.yourMixOverflowCanvas;
+    }
+    const w = 720;
+    const h = 720;
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+    const palette: ReadonlyArray<[number, number, number]> =
+      tier === '5252'
+        ? [
+            [255, 20, 147], // electric FNF left-magenta
+            [0, 238, 255],  // electric FNF down-cyan
+            [18, 255, 78],  // electric FNF up-green
+            [255, 36, 66],  // electric FNF right-red
+            [176, 66, 255], // neon ultraviolet
+            [255, 222, 23], // laser gold
+          ]
+        : [
+            [217, 70, 239], // magenta
+            [0, 229, 255],  // cyan
+            [34, 255, 70],  // toxic green
+            [255, 45, 85],  // scarlet
+            [250, 204, 21], // yellow
+            [168, 85, 247], // violet
+          ];
+
+    const pLen = palette.length;
+    const colBandW = tier === '5252' ? 12 : tier === '777' ? 14 : 16;
+    const noteCellH = tier === '5252' ? 3 : 4;
+    const rowPeriod = tier === '5252' ? 18 : tier === '777' ? 24 : 30;
+    const twoPi = Math.PI * 2;
+
+    const putPx = (x: number, y: number, r: number, g: number, b: number, a: number) => {
+      const idx = (y * w + x) * 4;
+      data[idx] = r;
+      data[idx + 1] = g;
+      data[idx + 2] = b;
+      data[idx + 3] = a;
+    };
+
+    // High-contrast, razor-sharp black-MIDI / spamtrack pixel-note architecture (coherent neon lanes + dark outline micro-gaps)
+    for (let y = 0; y < h; y++) {
+      const cy = y % noteCellH;
+      const isRowOutline = cy === noteCellH - 1;
+      const measureY = y % rowPeriod;
+      const isHeavyChord = measureY < (tier === '5252' ? 5 : 4);
+      const isMidChord = measureY >= Math.floor(rowPeriod / 2) && measureY < Math.floor(rowPeriod / 2) + (tier === '5252' ? 3 : 2);
+      const isDoubleBar = y % 72 < 3;
+
+      const phase = (y / h) * twoPi;
+      const wave1 = Math.floor((Math.sin(phase * 3) * 0.46 + 0.5) * w);
+      const wave2 = Math.floor((Math.sin(phase * 3 + Math.PI) * 0.46 + 0.5) * w);
+      const wave3 = Math.floor((Math.cos(phase * 6) * 0.48 + 0.5) * w);
+      const stairR = (y * 2) % w;
+      const stairL = (w - ((y * 2) % w)) % w;
+      const fastStair = (y * 4) % w;
+      const stairPeriod = tier === '5252' ? 72 : tier === '777' ? 96 : 120;
+      const stairThick = tier === '5252' ? 20 : tier === '777' ? 14 : 11;
+      const waveThick = tier === '5252' ? 36 : tier === '777' ? 24 : 16;
+
+      for (let x = 0; x < w; x++) {
+        // Subtle 1px micro-grid divider every 3px horizontally so dense bands read as tiny distinct notes
+        if (x % 3 === 2) {
+          if (isHeavyChord || isDoubleBar) {
+            putPx(x, y, 8, 4, 16, 175);
+          }
+          continue;
+        }
+
+        const noteCol = Math.floor(x / 3);
+        const noteRow = Math.floor(y / noteCellH);
+        const laneGroup = Math.floor(x / colBandW) % pLen;
+
+        const dStairR = (x - stairR + w) % stairPeriod;
+        const dStairL = (x - stairL + w) % stairPeriod;
+        const dFast = (x - fastStair + w) % (stairPeriod * 2);
+        const onStairR = dStairR < stairThick;
+        const onStairL = dStairL < stairThick;
+        const onFastStair = tier === '5252' && dFast < 10;
+
+        const dw1 = Math.min(Math.abs(x - wave1), w - Math.abs(x - wave1));
+        const dw2 = Math.min(Math.abs(x - wave2), w - Math.abs(x - wave2));
+        const dw3 = Math.min(Math.abs(x - wave3), w - Math.abs(x - wave3));
+        const onWave = dw1 < waveThick || dw2 < waveThick || (tier === '5252' && dw3 < 20);
+
+        const isJack = (noteCol % (tier === '5252' ? 6 : 10) === 0) && ((noteRow + noteCol) % 2 === 0);
+
+        // Deterministic per-note gate (cell-aligned, never 1px speckle noise!)
+        const hCell = Math.imul(noteCol ^ 0x9e3779b1, 0x85ebca6b) ^ Math.imul(noteRow ^ 0xc2b2ae35, 0x27d4eb2f);
+        const uCell = ((hCell >>> 0) & 0xff) / 255;
+
+        let kind = 0; // 0=empty, 1=jack, 2=chord, 3=stair, 4=wave, 5=doubleBar
+        let colIdx = laneGroup;
+        if (isDoubleBar) {
+          kind = 5;
+          colIdx = Math.floor((x + y) / 18) % pLen;
+        } else if (onWave && uCell < 0.88) {
+          kind = 4;
+          colIdx = (Math.floor(x / 20) + Math.floor(y / 28)) % pLen;
+        } else if ((onStairR || onStairL || onFastStair) && uCell < 0.86) {
+          kind = 3;
+          colIdx = (onStairR ? Math.floor(dStairR / 4) : Math.floor(dStairL / 4) + 2) % pLen;
+        } else if ((isHeavyChord || isMidChord) && uCell < (isHeavyChord ? 0.88 : 0.66)) {
+          kind = 2;
+          colIdx = laneGroup;
+        } else if (isJack && uCell < 0.78) {
+          kind = 1;
+          colIdx = laneGroup;
+        }
+
+        if (kind === 0) continue;
+
+        if (isRowOutline) {
+          // Crisp dark outline underneath every tiny note cell for razor spamtrack readability
+          putPx(x, y, 6, 3, 14, kind >= 3 ? 215 : 165);
+          continue;
+        }
+
+        const [r, g, b] = palette[colIdx] || palette[0];
+        if (kind === 5 && cy === 0) {
+          // Razor-bright incandescent highlight along mega-chord drop lines
+          putPx(x, y, Math.min(255, r + 150), Math.min(255, g + 150), Math.min(255, b + 150), 255);
+        } else if (cy === 0 && (kind === 4 || kind === 3)) {
+          // Glossy top highlight pixel on each wave/staircase note head
+          putPx(x, y, Math.min(255, r + 55), Math.min(255, g + 55), Math.min(255, b + 55), 245);
+        } else {
+          const alpha = kind >= 3 ? 235 : kind === 2 ? 205 : 175;
+          putPx(x, y, r, g, b, alpha);
+        }
+      }
+    }
+
+    ctx.putImageData(img, 0, 0);
+    this.yourMixOverflowCanvas = canvas;
+    this.yourMixOverflowSig = tier;
+    return canvas;
   }
 
   private drawVorexArrow(
@@ -6279,35 +6902,53 @@ export class FnfGameLoop {
       ctx.restore();
     }
 
-    // 2. Bottom-left skewed GET READY / DOGDGE!!! hazard warning card
+    // 2. Bottom-left Oblivion skewed hazard alert (matched to Oblivion cornerPiece aesthetic)
     if (this.vorexAttack?.active && !this.vorexAttack.hitEvaluated) {
       const atk = this.vorexAttack;
-      const inDodgeWindow = atk.elapsedMs >= atk.impactMs - 220;
+      const spec = resolveVorexFireballAssets(atk.kind);
+      const inDodgeWindow = atk.elapsedMs >= atk.impactMs - 240;
       const pct = Math.max(0, Math.min(1, atk.elapsedMs / Math.max(1, atk.impactMs)));
+      const isJump = atk.kind === 'jump';
       ctx.save();
-      ctx.translate(28, VIRTUAL_HEIGHT - 118);
+      ctx.translate(22, VIRTUAL_HEIGHT - 120);
       ctx.transform(1, 0, -0.18, 1, 0, 0);
 
-      ctx.fillStyle = inDodgeWindow ? 'rgba(69, 10, 10, 0.92)' : 'rgba(20, 14, 6, 0.9)';
-      ctx.fillRect(0, 0, 265, 58);
-      ctx.strokeStyle = inDodgeWindow ? '#ef4444' : '#f59e0b';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(0, 0, 265, 58);
+      // Slanted dark Oblivion plate
+      ctx.fillStyle = inDodgeWindow ? 'rgba(32, 6, 18, 0.92)' : 'rgba(18, 17, 22, 0.9)';
+      ctx.fillRect(0, 0, 278, 64);
+
+      // Crisp corner brackets `[  ]` matching `cornerPiece.png`
+      ctx.strokeStyle = inDodgeWindow ? spec.accentHex : '#e2e8f0';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(0, 14);
+      ctx.lineTo(0, 0);
+      ctx.lineTo(14, 0);
+      ctx.moveTo(264, 0);
+      ctx.lineTo(278, 0);
+      ctx.lineTo(278, 14);
+      ctx.moveTo(0, 50);
+      ctx.lineTo(0, 64);
+      ctx.lineTo(14, 64);
+      ctx.moveTo(264, 64);
+      ctx.lineTo(278, 64);
+      ctx.lineTo(278, 50);
+      ctx.stroke();
 
       ctx.font = '900 22px Impact, system-ui, sans-serif';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = inDodgeWindow ? '#f87171' : '#facc15';
-      ctx.fillText(inDodgeWindow ? '⚠ DOGDGE!!!' : '⚠ GET READY', 14, 22);
+      ctx.fillStyle = inDodgeWindow ? spec.accentHex : isJump ? '#ff3366' : '#facc15';
+      ctx.fillText(inDodgeWindow ? 'DODGE NOW!' : 'GET READY', 16, 23);
 
       ctx.font = '800 12px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(atk.kind === 'jump' ? 'PRESS SPACE (JUMP)' : 'HOLD CTRL / C (DUCK)', 14, 44);
+      ctx.fillText(isJump ? 'SPACE  [ JUMP UP ]' : 'CTRL / C  [ DUCK DOWN ]', 16, 47);
 
-      const segs = 5;
-      for (let s = 0; s < segs; s++) {
-        ctx.fillStyle = s / segs <= pct ? (inDodgeWindow ? '#ef4444' : '#facc15') : 'rgba(255,255,255,0.18)';
-        ctx.fillRect(202 + s * 10, 10, 6, 22);
+      // 3-beat segmented charge indicator synced to bap -> bap2 -> bap3
+      for (let s = 0; s < 3; s++) {
+        ctx.fillStyle = s / 3 <= pct ? (isJump ? '#ff3366' : '#facc15') : 'rgba(255,255,255,0.16)';
+        ctx.fillRect(210 + s * 18, 12, 12, 22);
       }
       ctx.restore();
     }
@@ -6376,39 +7017,136 @@ export class FnfGameLoop {
     if (this.healthBarHidden) return;
     const healthNorm = Math.max(0, Math.min(1, this.visualHealth / 2));
 
-    // Cruel Whispers Oblivion custom bottom-right silver health bar + icon + [ HP ] + Score strip below bar
+    // Cruel Whispers Oblivion authentic UI (`cornerPiece.png`, `healthBar.png`, `healthBarEmpty.png`, `badhealthBar.png`, `Hp_thing`, `BFIcon`, `icon-vorex`)
     if (this.stage?.id === 'vorex') {
-      const barW = 285;
-      const barH = 16;
-      const barX = VIRTUAL_WIDTH - 415;
-      const barY = this.settings.downscroll ? 54 : VIRTUAL_HEIGHT - 68;
-      const innerW = barW - 6;
-      const fillW = innerW * healthNorm;
+      const imgs = this.stage.extraImages;
+      const atlases = this.stage.extraAtlases;
+      const cornerImg = imgs?.get('vorexCorner');
+      const emptyBarImg = imgs?.get('vorexHpEmpty');
+      const fillBarImg = imgs?.get('vorexHpFill');
+      const badBarImg = imgs?.get('vorexBadHp');
+      const hpThingAtlas = atlases?.get('vorexHpThing');
+      const bfIconAtlas = atlases?.get('vorexBfIcon');
+
+      const uiScale = 0.88;
+      const cornerW = (cornerImg?.width || 608) * uiScale;
+      const cornerH = (cornerImg?.height || 129) * uiScale;
+      const cornerX = VIRTUAL_WIDTH - cornerW;
+      const cornerY = this.settings.downscroll ? 18 : VIRTUAL_HEIGHT - cornerH;
+
+      const barW = (emptyBarImg?.width || 443) * uiScale;
+      const barH = (emptyBarImg?.height || 37) * uiScale;
+      const barX = cornerX + 26 * uiScale;
+      const barY = cornerY + 14 * uiScale;
+      const fillRatio = Math.max(0, Math.min(1, healthNorm));
+      const splitX = barX + barW * (1 - fillRatio);
 
       ctx.save();
-      ctx.fillStyle = '#09070f';
-      ctx.fillRect(barX - 3, barY - 3, barW + 6, barH + 6);
-      ctx.fillStyle = '#241b35';
-      ctx.fillRect(barX + 3, barY + 3, innerW, barH - 6);
-      ctx.fillStyle = '#e2e8f0';
-      ctx.fillRect(barX + 3 + (innerW - fillW), barY + 3, fillW, barH - 6);
 
-      const iconImg = this.assets.oppIconImg || this.assets.bfIconImg;
-      if (iconImg) {
-        this.drawCharacterIcon(ctx, iconImg, barX + barW + 46, barY - 6, 0.58 * this.iconScale, healthNorm > 0.78, false);
+      // 1. Real slanted `cornerPiece.png` bottom-right backdrop
+      if (cornerImg) {
+        ctx.drawImage(cornerImg, cornerX, cornerY, cornerW, cornerH);
+      } else {
+        ctx.fillStyle = 'rgba(20, 20, 26, 0.9)';
+        ctx.fillRect(cornerX, cornerY, cornerW, cornerH);
       }
+
+      // 2. Real slanted `healthBarEmpty.png` track
+      if (emptyBarImg) {
+        ctx.drawImage(emptyBarImg, barX, barY, barW, barH);
+      } else {
+        ctx.fillStyle = '#241b35';
+        ctx.fillRect(barX, barY, barW, barH);
+      }
+
+      // 3. Real slanted `healthBar.png` / `badhealthBar.png` fill clipped cleanly by player's current health
+      const activeFillImg = healthNorm < 0.25 && badBarImg ? badBarImg : fillBarImg;
+      if (activeFillImg && fillRatio > 0.005) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(splitX, barY - 2, barW - barW * (1 - fillRatio) + 4, barH + 4);
+        ctx.clip();
+        ctx.drawImage(activeFillImg, barX, barY, barW, barH);
+        ctx.restore();
+      } else if (fillRatio > 0.005) {
+        ctx.fillStyle = healthNorm < 0.25 ? '#db2777' : '#e2e8f0';
+        ctx.fillRect(splitX, barY + 4, barW * fillRatio, barH - 8);
+      }
+
+      // 4. Animated `Hp_thing` vertical pink energy spark at the exact fill boundary (screen blend strips black matte)
+      if (hpThingAtlas && hpThingAtlas.frames.length > 0 && fillRatio > 0.01 && fillRatio < 0.995) {
+        const hpFrames = getFramesByPrefix(hpThingAtlas.frames, 'HP instance 1');
+        const list = hpFrames.length > 0 ? hpFrames : hpThingAtlas.frames;
+        const fi = Math.floor((Math.max(0, this.songTimeMs) / 42) % list.length);
+        ctx.save();
+        ctx.globalCompositeOperation = 'screen';
+        drawSparrowFrame(
+          ctx,
+          hpThingAtlas.image,
+          list[fi],
+          splitX,
+          barY + barH * 0.5,
+          uiScale * 0.9,
+          uiScale * 0.9,
+          'center',
+          hpThingAtlas.sheetScale
+        );
+        ctx.restore();
+      }
+
+      // 5. BF Sparrow icon (`BFIcon.xml`) framed right inside `cornerPiece`'s `[   ]` corner brackets (`x=516, y=96` in sheet coords)
+      const bracketCx = cornerX + 516 * uiScale;
+      const bracketCy = cornerY + 95 * uiScale;
+      if (bfIconAtlas) {
+        const losing = healthNorm < 0.25;
+        const bfFrames = getFramesByPrefix(
+          bfIconAtlas.frames,
+          losing ? 'BF Losing instance 1' : 'BF healthy instance 1'
+        );
+        const list = bfFrames.length > 0 ? bfFrames : bfIconAtlas.frames;
+        if (list.length > 0) {
+          const fi = losing ? Math.floor((Math.max(0, this.songTimeMs) / 42) % list.length) : 0;
+          const sc = uiScale * 0.62 * this.iconScale;
+          drawSparrowFrame(ctx, bfIconAtlas.image, list[fi], bracketCx, bracketCy, sc, sc, 'center', bfIconAtlas.sheetScale);
+        }
+      }
+
+      // VoRex icon (`icon-vorex.png`) clipped cleanly into a circular portrait medallion at the left edge of the bar
+      const oppIcon = this.assets.oppIconImg;
+      if (oppIcon) {
+        const iconCx = barX - 10;
+        const iconCy = barY + barH * 0.45;
+        const radius = 32 * this.iconScale;
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(iconCx, iconCy, radius, 0, Math.PI * 2);
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(14, 11, 22, 0.85)';
+        ctx.fill();
+        ctx.clip();
+        this.drawCharacterIcon(ctx, oppIcon, iconCx, iconCy, 0.48 * this.iconScale, healthNorm > 0.8, false);
+        ctx.restore();
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(iconCx, iconCy, radius, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // 6. Score / Combo Breaks / Accuracy strip cleanly seated along the lower left shelf of `cornerPiece`
       const hpPct = Math.round(healthNorm * 100);
-      ctx.font = '900 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+      ctx.font = '800 13px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.lineWidth = 4;
+      ctx.lineWidth = 3.5;
       ctx.strokeStyle = '#090710';
-      const hpLabel = `[ ${hpPct} ]`;
-      ctx.strokeText(hpLabel, barX + barW + 48, barY + 12);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(hpLabel, barX + barW + 48, barY + 12);
+      const hpLabel = `${hpPct}%`;
+      ctx.strokeText(hpLabel, cornerX + 516 * uiScale, cornerY + 58 * uiScale);
+      ctx.fillStyle = healthNorm < 0.25 ? '#f472b6' : '#ffffff';
+      ctx.fillText(hpLabel, cornerX + 516 * uiScale, cornerY + 58 * uiScale);
 
-      // Authentic Score / Combo Breaks / Accuracy / FC tag right below the HP bar
       const fcTag =
         this.stats.misses === 0
           ? this.stats.bad + this.stats.shit > 0
@@ -6417,13 +7155,12 @@ export class FnfGameLoop {
               ? 'GFC'
               : 'SFC'
           : 'SDCB';
-      const scoreLine = `Score: ${Math.round(this.stats.score)} / Combo Breaks: ${this.stats.misses} / Accuracy: ${this.stats.accuracy.toFixed(0)} ${fcTag}`;
+      const scoreLine = `Score: ${Math.round(this.stats.score)} | Miss: ${this.stats.misses} | ${this.stats.accuracy.toFixed(0)}% ${fcTag}`;
+      ctx.textAlign = 'left';
       ctx.font = '800 13px ui-monospace, SFMono-Regular, Menlo, monospace';
-      ctx.textAlign = 'center';
-      ctx.lineWidth = 3.5;
-      ctx.strokeText(scoreLine, barX + barW * 0.5 + 16, barY + 36);
+      ctx.strokeText(scoreLine, cornerX + 34 * uiScale, cornerY + 86 * uiScale);
       ctx.fillStyle = '#ffffff';
-      ctx.fillText(scoreLine, barX + barW * 0.5 + 16, barY + 36);
+      ctx.fillText(scoreLine, cornerX + 34 * uiScale, cornerY + 86 * uiScale);
       ctx.restore();
       return;
     }

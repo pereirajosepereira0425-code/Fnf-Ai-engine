@@ -104,6 +104,7 @@ export interface ParsedChart {
   displayBpm?: string;
   displayScrollSpeed?: string;
   displayNotesCount?: string;
+  isHyper5252?: boolean;
 }
 
 export interface GithubModSource {
@@ -230,6 +231,11 @@ export interface PlayStats {
   good: number;
   bad: number;
   shit: number;
+  sickStr?: string;
+  goodStr?: string;
+  badStr?: string;
+  shitStr?: string;
+  comboStr?: string;
   accuracy: number; // 0..100
   rank: 'S+' | 'S' | 'A' | 'B' | 'C' | 'D';
   victory: boolean;
@@ -253,6 +259,16 @@ export interface PlayStats {
     bpm: string;
     speed: string;
     notes: string;
+    isHyper5252?: boolean;
+  };
+  yourMixActiveMechanic?: {
+    id: number;
+    total: number;
+    name: string;
+    mod: string;
+    platform: string;
+    emoji: string;
+    color: string;
   };
 }
 
